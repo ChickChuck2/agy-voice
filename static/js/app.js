@@ -151,27 +151,6 @@ function stripMarkdownForSpeech(text) {
         .trim();
 }
 
-/* ==========================================================================
-   Renderização de Estado e Mensagens
-   ========================================================================== */
-
-function updateUIWithState(state, settings = null) {
-    currentState = state || {};
-    if (settings) {
-        currentSettings = settings;
-        renderQuickPrompts(settings.quick_prompts || []);
-        const wakeBtn = document.getElementById("btn-wakeoncasa");
-        if (wakeBtn && settings.wakeoncasa_url) {
-            wakeBtn.href = settings.wakeoncasa_url;
-        }
-    }
-
-    const pcOnline = Boolean(currentState.pc_online);
-    const ideConnected = Boolean(currentState.ide_connected);
-    const activeProject = currentState.active_project || (ideConnected ? "Antigravity IDE" : "Nenhum chat");
-    const assistantState = pcOnline ? (currentState.assistant_state || "IDLE_LISTENING") : "OFFLINE";
-    const agentBusy = Boolean(currentState.agent_busy);
-
 let isPlanModeActive = false;
 let projectsCatalogCache = null;
 
@@ -407,6 +386,27 @@ async function newChatInRepo(repoPath, projId) {
     showToast(`Iniciando novo chat em ${repoName}...`, "fa-folder-plus");
     await triggerRemoteAction("new_chat_in_project", repoPath, { project_id: projId, project_path: repoPath });
 }
+
+/* ==========================================================================
+   Renderização de Estado e Mensagens
+   ========================================================================== */
+
+function updateUIWithState(state, settings = null) {
+    currentState = state || {};
+    if (settings) {
+        currentSettings = settings;
+        renderQuickPrompts(settings.quick_prompts || []);
+        const wakeBtn = document.getElementById("btn-wakeoncasa");
+        if (wakeBtn && settings.wakeoncasa_url) {
+            wakeBtn.href = settings.wakeoncasa_url;
+        }
+    }
+
+    const pcOnline = Boolean(currentState.pc_online);
+    const ideConnected = Boolean(currentState.ide_connected);
+    const activeProject = currentState.active_project || (ideConnected ? "Antigravity IDE" : "Nenhum chat");
+    const assistantState = pcOnline ? (currentState.assistant_state || "IDLE_LISTENING") : "OFFLINE";
+    const agentBusy = Boolean(currentState.agent_busy);
 
     // 1. Pill PC Status
     const pillPc = document.getElementById("pill-pc-status");
