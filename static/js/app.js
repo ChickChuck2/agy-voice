@@ -172,18 +172,260 @@ function updateUIWithState(state, settings = null) {
     const assistantState = pcOnline ? (currentState.assistant_state || "IDLE_LISTENING") : "OFFLINE";
     const agentBusy = Boolean(currentState.agent_busy);
 
+let isPlanModeActive = false;
+let projectsCatalogCache = null;
+
+function togglePlanMode() {
+    isPlanModeActive = !isPlanModeActive;
+    const btn = document.getElementById("btn-toggle-plan");
+    if (btn) {
+        if (isPlanModeActive) {
+            btn.classList.add("active");
+            showToast("Modo /plan ATIVADO: o Antigravity planejará antes de executar!", "fa-compass-drafting");
+        } else {
+            btn.classList.remove("active");
+            showToast("Modo /plan desativado (envio normal).", "fa-paper-plane");
+        }
+    }
+}
+
+function updatePlanBanner(activePlan) {
+    const banner = document.getElementById("active-plan-banner");
+    const body = document.getElementById("plan-content-body");
+    const timeLabel = document.getElementById("plan-time-label");
+    if (!banner || !body) return;
+
+    if (!activePlan || !activePlan.content) {
+        banner.classList.add("hidden");
+        return;
+    }
+
+    banner.classList.remove("hidden");
+    body.innerHTML = formatMarkdownSimple(activePlan.content);
+    if (timeLabel) {
+        timeLabel.textContent = "Plano pronto. Clique para revisar e aprovar.";
+    }
+}
+
+function togglePlanDetails() {
+    const body = document.getElementById("plan-content-body");
+    const icon = document.getElementById("icon-plan-chevron");
+    if (!body) return;
+    const isHidden = body.classList.contains("hidden");
+    if (isHidden) {
+        body.classList.remove("hidden");
+        if (icon) icon.className = "fa-solid fa-chevron-up";
+    } else {
+        body.classList.add("hidden");
+        if (icon) icon.className = "fa-solid fa-chevron-down";
+    }
+}
+
+async function approvePlanAndProceed(event) {
+    if (event) event.stopPropagation();
+    showToast("Aprovando plano de implementação...", "fa-check");
+    await sendPromptToIDE("Perfeito, aprovei o plano! Pode prosseguir com a implementação.", "web_action");
+}
+
+async function openProjectsDrawer() {
+    const drawer = document.getElementById("drawer-projects");
+    if (drawer) drawer.classList.remove("hidden");
+    await loadProjectsCatalog();
+}
+
+function closeProjectsDrawer() {
+    const drawer = document.getElementById("drawer-projects");
+    if (drawer) drawer.classList.add("hidden");
+}
+
+async function loadProjectsCatalog() {
+    const container = document.getElementById("projects-catalog-body");
+    if (!container) return;
+
+    try {
+        const resp = await apiFetch("/api/projects");
+        const data = await resp.json();
+        projectsCatalogCache = data;
+        renderProjectsCatalog(data);
+    } catch (err) {
+        container.innerHTML = `
+            <div class="empty-chat-state">
+                <i class="fa-solid fa-triangle-exclamation" style="color:var(--rose-danger)"></i>
+                <h3>Falha ao carregar projetos</h3>
+                <p>${escapeHtml(err.message)}</p>
+            </div>
+        `;
+    }
+}
+
+function renderProjectsCatalog(catalog, filterQuery = "") {
+    const container = document.getElementById("projects-catalog-body");
+    if (!container || !catalog) return;
+
+    const query = (filterQuery || "").trim().toLowerCase();
+    const projects = catalog.projects || [];
+    const generalConvos = catalog.general_conversations || [];
+
+    // Agrupa por categoria
+    const categoriesMap = {};
+    projects.forEach(p => {
+        const cat = p.category || "Outros";
+        if (!categoriesMap[cat]) categoriesMap[cat] = [];
+        categoriesMap[cat].push(p);
+    });
+
+    let html = "";
+
+    // Itera categorias
+    for (const [catName, repoList] of Object.entries(categoriesMap)) {
+        const matchingRepos = repoList.filter(r => {
+            if (!query) return true;
+            if (r.name.toLowerCase().includes(query)) return true;
+            if (r.path.toLowerCase().includes(query)) return true;
+            return (r.conversations || []).some(c => c.title.toLowerCase().includes(query));
+        });
+
+        if (!matchingRepos.length) continue;
+
+        html += `
+            <div class="project-category-group">
+                <div class="category-title">
+                    <i class="fa-solid fa-folder"></i>
+                    <span>${escapeHtml(catName)} (${matchingRepos.length})</span>
+                </div>
+                <div class="repos-list">
+        `;
+
+        matchingRepos.forEach(repo => {
+            const hasGitBadge = repo.has_git ? '<i class="fa-brands fa-git-alt" style="color:#f97316" title="Repositório Git"></i>' : "";
+            const convos = repo.conversations || [];
+            const safePath = encodeURIComponent(repo.path || "");
+            const safeProjId = encodeURIComponent(repo.antigravity_project_id || "");
+
+            html += `
+                <div class="repo-item">
+                    <div class="repo-main-row">
+                        <div class="repo-name-wrap">
+                            ${hasGitBadge}
+                            <span>${escapeHtml(repo.name)}</span>
+                            <small class="mono-tag" style="font-size:0.65rem">${convos.length} chats</small>
+                        </div>
+                        <div class="repo-actions-wrap">
+                            <button type="button" class="btn-repo-action" onclick="newChatInRepo(decodeURIComponent('${safePath}'), decodeURIComponent('${safeProjId}'))" title="Criar novo chat neste projeto">
+                                <i class="fa-solid fa-plus"></i> Novo Chat
+                            </button>
+                        </div>
+                    </div>
+            `;
+
+            if (convos.length > 0) {
+                html += `<div class="repo-chats-list">`;
+                convos.forEach(c => {
+                    const safeCid = encodeURIComponent(c.conversation_id || "");
+                    html += `
+                        <div class="chat-subitem" onclick="switchToConversation(decodeURIComponent('${safeCid}'))" title="Abrir esta conversa no Antigravity IDE">
+                            <span><i class="fa-regular fa-comment-dots"></i> ${escapeHtml(c.title)}</span>
+                            <small class="mono-tag">${c.step_count} steps</small>
+                        </div>
+                    `;
+                });
+                html += `</div>`;
+            }
+
+            html += `</div>`;
+        });
+
+        html += `
+                </div>
+            </div>
+        `;
+    }
+
+    // Conversas fora de projeto / gerais
+    const matchingGeneral = generalConvos.filter(c => {
+        if (!query) return true;
+        return c.title.toLowerCase().includes(query);
+    });
+
+    if (matchingGeneral.length > 0) {
+        html += `
+            <div class="project-category-group">
+                <div class="category-title">
+                    <i class="fa-solid fa-layer-group"></i>
+                    <span>Conversas Gerais / Fora de Projeto (${matchingGeneral.length})</span>
+                </div>
+                <div class="repos-list">
+                    <div class="repo-item">
+                        <div class="repo-chats-list" style="margin:0; padding:0; border:none">
+        `;
+        matchingGeneral.forEach(c => {
+            const safeCid = encodeURIComponent(c.conversation_id || "");
+            html += `
+                <div class="chat-subitem" onclick="switchToConversation(decodeURIComponent('${safeCid}'))" title="Abrir conversa">
+                    <span><i class="fa-regular fa-comment-dots"></i> ${escapeHtml(c.title)}</span>
+                    <small class="mono-tag">${c.step_count} steps</small>
+                </div>
+            `;
+        });
+        html += `
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    if (!html) {
+        html = `
+            <div class="empty-chat-state" style="padding:20px 0">
+                <i class="fa-solid fa-folder-open"></i>
+                <p>Nenhum repositório ou conversa encontrado para "${escapeHtml(query)}".</p>
+            </div>
+        `;
+    }
+
+    container.innerHTML = html;
+}
+
+function filterProjectsList() {
+    const q = document.getElementById("inp-search-projects")?.value || "";
+    if (projectsCatalogCache) {
+        renderProjectsCatalog(projectsCatalogCache, q);
+    }
+}
+
+async function switchToConversation(convId) {
+    if (!convId) return;
+    closeProjectsDrawer();
+    showToast(`Trocando para conversa ${convId.slice(0, 8)}...`, "fa-arrow-right-arrow-left");
+    await triggerRemoteAction("switch_conversation", "", { conversation_id: convId });
+}
+
+async function newChatInRepo(repoPath, projId) {
+    closeProjectsDrawer();
+    const repoName = repoPath.split("\\").pop() || repoPath;
+    showToast(`Iniciando novo chat em ${repoName}...`, "fa-folder-plus");
+    await triggerRemoteAction("new_chat_in_project", repoPath, { project_id: projId, project_path: repoPath });
+}
+
     // 1. Pill PC Status
     const pillPc = document.getElementById("pill-pc-status");
     const lblPc = document.getElementById("label-pc-status");
     const wakeBtn = document.getElementById("btn-wakeoncasa");
+    const launchIdeBtn = document.getElementById("btn-launch-ide");
     if (pcOnline) {
         pillPc.className = "telemetry-pill online";
         lblPc.textContent = `PC Online (${currentState.hostname || "Windows"})`;
         wakeBtn.classList.add("hidden");
+        if (launchIdeBtn) {
+            if (ideConnected) launchIdeBtn.classList.add("hidden");
+            else launchIdeBtn.classList.remove("hidden");
+        }
     } else {
         pillPc.className = "telemetry-pill offline";
         lblPc.textContent = "PC Offline";
         wakeBtn.classList.remove("hidden");
+        if (launchIdeBtn) launchIdeBtn.classList.add("hidden");
     }
 
     // 2. Pill Projeto Ativo no IDE
@@ -193,10 +435,13 @@ function updateUIWithState(state, settings = null) {
         document.getElementById("chat-project-heading").textContent = `Conversa Ativa • ${activeProject}`;
     } else if (pcOnline) {
         lblIde.textContent = "IDE: Janela fechada";
-        document.getElementById("chat-project-heading").textContent = "Antigravity IDE (Aguardando abrir janela)";
+        document.getElementById("chat-project-heading").textContent = "Antigravity IDE (Janela fechada — clique em Abrir IDE)";
     } else {
         lblIde.textContent = "IDE: Desconectado";
     }
+
+    // 2.5 Atualiza banner do plano de implementação /plan (se houver)
+    updatePlanBanner(currentState.active_plan);
 
     // 3. Pill Modo de Conexão
     const lblSync = document.getElementById("label-sync-mode");
@@ -354,8 +599,12 @@ function renderChatMessages(messages) {
    ========================================================================== */
 
 async function sendPromptToIDE(text, source = "web_text") {
-    const clean = String(text || "").trim();
+    let clean = String(text || "").trim();
     if (!clean) return;
+
+    if (isPlanModeActive && !clean.toLowerCase().startsWith("/plan")) {
+        clean = `/plan ${clean}`;
+    }
 
     const btnSend = document.getElementById("btn-send-prompt");
     const textarea = document.getElementById("prompt-textarea");
@@ -384,17 +633,18 @@ async function sendPromptToIDE(text, source = "web_text") {
     }
 }
 
-async function triggerRemoteAction(actionName, extraText = "") {
+async function triggerRemoteAction(actionName, extraText = "", extraParams = {}) {
     try {
+        const payload = { action: actionName, text: extraText, ...extraParams };
         const resp = await apiFetch("/api/chat/action", {
             method: "POST",
-            body: JSON.stringify({ action: actionName, text: extraText })
+            body: JSON.stringify(payload)
         });
         const data = await resp.json();
         if (!resp.ok) {
             throw new Error(data.detail || "Erro ao enviar ação");
         }
-        showToast(`Ação enviada ao PC: ${actionName}`, "fa-bolt");
+        showToast(`Ação enviada: ${actionName}`, "fa-bolt");
         setTimeout(refreshStatusNow, 500);
     } catch (err) {
         showToast(err.message || "Falha ao executar ação remota", "fa-triangle-exclamation");
@@ -646,6 +896,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // Modal Settings
     document.getElementById("btn-open-settings")?.addEventListener("click", openSettingsModal);
+    document.getElementById("btn-open-projects")?.addEventListener("click", openProjectsDrawer);
     document.getElementById("form-settings")?.addEventListener("submit", async (e) => {
         e.preventDefault();
         const payload = {

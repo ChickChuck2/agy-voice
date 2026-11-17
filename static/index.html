@@ -47,11 +47,18 @@
                 <span>WakeOnCasa</span>
             </a>
 
-            <!-- Projeto Ativo no Antigravity IDE -->
-            <div id="pill-ide-project" class="telemetry-pill ide-pill" title="Projeto e conversa aberta atualmente no Antigravity IDE">
-                <i class="fa-solid fa-code-branch"></i>
+            <!-- Projeto Ativo no Antigravity IDE (Clicável para abrir catálogo B:\Repos) -->
+            <button id="btn-open-projects" type="button" class="telemetry-pill ide-pill clickable" title="Ver todos os projetos de B:\Repos e histórico de conversas">
+                <i class="fa-solid fa-folder-tree"></i>
                 <span id="label-ide-project">IDE: Aguardando...</span>
-            </div>
+                <i class="fa-solid fa-chevron-down" style="font-size:0.65rem; opacity:0.7"></i>
+            </button>
+
+            <!-- Botão Iniciar Antigravity IDE (se estiver fechado) -->
+            <button id="btn-launch-ide" type="button" class="telemetry-pill action-launch hidden" onclick="triggerRemoteAction('launch_antigravity')" title="Abrir o Antigravity IDE no PC remotamente">
+                <i class="fa-solid fa-play"></i>
+                <span>Abrir IDE</span>
+            </button>
 
             <!-- Modo de Conexão (LAN Direta vs Cloud Firestore) -->
             <div id="pill-sync-mode" class="telemetry-pill sync-pill" title="Canal de comunicação ativo">
@@ -183,6 +190,9 @@
                     <h2 id="chat-project-heading">Conversa Ativa no Antigravity</h2>
                 </div>
                 <div class="chat-header-actions">
+                    <button type="button" class="btn-catalog-shortcut" onclick="openProjectsDrawer()" title="Explorar projetos B:\Repos e trocar de chat">
+                        <i class="fa-solid fa-folder-tree"></i> <span>Projetos & Chats</span>
+                    </button>
                     <span id="agent-busy-badge" class="busy-pill hidden">
                         <i class="fa-solid fa-circle-notch fa-spin"></i> Agente executando no IDE...
                     </span>
@@ -190,6 +200,26 @@
                         <i class="fa-solid fa-rotate"></i>
                     </button>
                 </div>
+            </div>
+
+            <!-- Banner do Plano de Implementação /plan (quando houver plano ativo) -->
+            <div id="active-plan-banner" class="active-plan-container hidden">
+                <div class="plan-header" onclick="togglePlanDetails()">
+                    <div class="plan-title-left">
+                        <i class="fa-solid fa-compass-drafting"></i>
+                        <div>
+                            <strong>Plano de Implementação (/plan) em Aberto</strong>
+                            <small id="plan-time-label">Clique para expandir o plano e aprovar</small>
+                        </div>
+                    </div>
+                    <div class="plan-actions-right">
+                        <button type="button" class="btn-approve-plan" onclick="approvePlanAndProceed(event)">
+                            <i class="fa-solid fa-check"></i> Aprovar Plano (Prosseguir)
+                        </button>
+                        <i id="icon-plan-chevron" class="fa-solid fa-chevron-down"></i>
+                    </div>
+                </div>
+                <div id="plan-content-body" class="plan-body hidden"></div>
             </div>
 
             <!-- Feed de Mensagens (Sincronizado com transcript.jsonl do PC) -->
@@ -203,6 +233,10 @@
 
             <!-- Barra Inferior de Envio de Prompt Remoto -->
             <form id="chat-composer-form" class="chat-composer">
+                <button type="button" id="btn-toggle-plan" class="btn-plan-toggle" onclick="togglePlanMode()" title="Ativar modo /plan (o Antigravity planeja antes de executar)">
+                    <i class="fa-solid fa-compass-drafting"></i>
+                    <span>/plan</span>
+                </button>
                 <div class="composer-input-wrap">
                     <textarea
                         id="prompt-textarea"
@@ -221,6 +255,31 @@
             </form>
         </section>
     </main>
+
+    <!-- Drawer / Modal de Projetos (B:\Repos) & Conversas do Antigravity -->
+    <div id="drawer-projects" class="modal-backdrop hidden">
+        <div class="modal-card drawer-card">
+            <div class="modal-header">
+                <div>
+                    <h3><i class="fa-solid fa-folder-tree"></i> Catálogo B:\Repos & Histórico de Chats</h3>
+                    <small style="color:var(--text-secondary); font-size:0.75rem">Escolha onde o Antigravity IDE vai trabalhar</small>
+                </div>
+                <button type="button" class="icon-btn sm" onclick="closeProjectsDrawer()">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="drawer-search-bar">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="text" id="inp-search-projects" placeholder="Filtrar repositórios (ex: WakeOnCasa, Inceptum, PuzzleBox)..." oninput="filterProjectsList()">
+            </div>
+            <div id="projects-catalog-body" class="drawer-body">
+                <div class="loading-catalog-state">
+                    <i class="fa-solid fa-spinner fa-spin"></i>
+                    <p>Carregando repositórios de B:\Repos e conversas...</p>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- Modal de Configurações -->
     <div id="modal-settings" class="modal-backdrop hidden">

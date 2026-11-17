@@ -41,6 +41,7 @@ from chat_watcher import AgentChatMessage, AntigravityChatWatcher
 from logger import CDP_TRACE_FILE, DEBUG_LOG_FILE, dbg
 from remote_sync import RemoteSyncBridge, get_local_lan_ip
 from voice_listener import VoiceCommandListener
+from workspace_manager import AntigravityWorkspaceManager
 
 
 class AntigravityVoiceOrchestrator:
@@ -85,8 +86,11 @@ class AntigravityVoiceOrchestrator:
             poll_interval_sec=0.9,
         )
 
+        self.workspace_mgr = AntigravityWorkspaceManager(repos_root=r"B:\Repos")
+
         self.remote_sync = RemoteSyncBridge(
             get_state_fn=self.build_remote_state_snapshot,
+            get_catalog_fn=self.workspace_mgr.build_projects_and_chats_catalog,
             on_remote_command_fn=self.handle_remote_command,
             lan_port=8092,
             poll_interval_sec=1.5,
@@ -118,6 +122,7 @@ class AntigravityVoiceOrchestrator:
 
         recent_msgs = self.watcher.get_recent_conversation_messages(limit=16)
         agent_busy = bool(target and target.is_agent_busy) or (self.state == "WAITING_AGENT_RESPONSE")
+        active_plan = self.workspace_mgr.get_active_plan_artifact(self._last_conv_id)
 
         return {
             "pc_online": True,
@@ -133,6 +138,7 @@ class AntigravityVoiceOrchestrator:
             "mic_muted": self.mic_muted,
             "auto_read_pc": self.auto_read_pc,
             "recent_messages": recent_msgs,
+            "active_plan": active_plan,
         }
 
     def handle_remote_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
@@ -187,6 +193,38 @@ class AntigravityVoiceOrchestrator:
             dbg.info("CLOUD", f"Auto-leitura no PC alterada remotamente para: {self.auto_read_pc}")
             self.remote_sync.trigger_immediate_push()
             return {"executed": True, "action": action, "auto_read_pc": self.auto_read_pc}
+
+        if action == "launch_antigravity":
+            dbg.info("CLOUD", "Comando recebido: Iniciar aplicativo Antigravity IDE no PC")
+            started = self.cdp.launch_antigravity_ide_if_closed()
+            self.remote_sync.trigger_immediate_push()
+            return {"executed": True, "action": action, "started": started}
+
+        if action == "switch_conversation":
+            conv_id = str(cmd.get("conversation_id") or text).strip()
+            if not conv_id:
+                return {"executed": False, "reason": "missing_conversation_id"}
+            dbg.info("CLOUD", f"Comando recebido: Trocar para a conversa {conv_id}")
+            ok = self.cdp.switch_to_conversation(conv_id)
+            if ok:
+                self.watcher._current_conv_id = conv_id
+                self._last_conv_id = conv_id
+                self.remote_sync.trigger_immediate_push()
+            return {"executed": ok, "action": action, "conversation_id": conv_id}
+
+        if action == "open_project" or action == "new_chat_in_project":
+            project_id = str(cmd.get("project_id") or "").strip()
+            project_path = str(cmd.get("project_path") or text).strip()
+            dbg.info("CLOUD", f"Comando recebido: Abrir novo chat no projeto {project_id or project_path}")
+            # Se a IDE estiver fechada, tenta abrir
+            self.cdp.launch_antigravity_ide_if_closed()
+            ok = self.cdp.new_conversation_in_project(project_id)
+            if ok:
+                if project_path:
+                    clean_name = project_path.split("\\")[-1]
+                    self._last_active_project = clean_name
+                self.remote_sync.trigger_immediate_push()
+            return {"executed": ok, "action": action, "project_id": project_id, "project_path": project_path}
 
         return {"executed": False, "reason": f"unknown_action:{action}"}
 

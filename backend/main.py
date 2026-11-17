@@ -144,8 +144,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Autenticação por Senha (mesmo padrão do WakeOnCasa)
-APP_PASSWORD = os.getenv("APP_PASSWORD", "19052006")
+# Autenticação por Senha (atualizada conforme solicitado pelo usuário)
+APP_PASSWORD = os.getenv("APP_PASSWORD", "112003")
 VALID_TOKEN = hashlib.sha256(f"agyvoice:{APP_PASSWORD}".encode()).hexdigest()
 
 
@@ -161,9 +161,12 @@ class SendPromptSchema(BaseModel):
 class RemoteActionSchema(BaseModel):
     action: str = Field(
         ...,
-        description="Ação remota: read_latest_pc | confirm_read_yes | confirm_read_no | stop_speaking_pc | toggle_pc_mic | toggle_auto_read_pc",
+        description="Ação remota: read_latest_pc | confirm_read_yes | confirm_read_no | stop_speaking_pc | toggle_pc_mic | toggle_auto_read_pc | launch_antigravity | switch_conversation | open_project | new_chat_in_project",
     )
     text: Optional[str] = Field("", description="Texto opcional para leitura ou parâmetro extra")
+    conversation_id: Optional[str] = Field(None, description="ID da conversa para switch_conversation")
+    project_id: Optional[str] = Field(None, description="ID do projeto para new_chat_in_project")
+    project_path: Optional[str] = Field(None, description="Caminho do repositório em B:\\Repos")
 
 
 class SettingsUpdateSchema(BaseModel):
@@ -266,11 +269,49 @@ async def send_chat_prompt(body: SendPromptSchema):
     raise HTTPException(status_code=503, detail="PC indisponível na LAN e sincronização em nuvem desativada.")
 
 
+@app.get("/api/projects")
+async def get_projects_catalog():
+    """
+    Retorna o catálogo completo de repositórios em B:\Repos agrupados por categoria
+    e com histórico de conversas do Antigravity IDE (com cache em memória).
+    """
+    cfg = storage.get_settings()
+    lan_ip = cfg.get("target_pc_ip") or pc_state_cache.get("local_ip") or ""
+    lan_port = int(cfg.get("target_pc_port") or 8092)
+
+    if not IS_VERCEL and lan_ip:
+        direct_cat = await asyncio.to_thread(_try_direct_lan_request, lan_ip, lan_port, "/projects", None)
+        if direct_cat and direct_cat.get("projects"):
+            return direct_cat
+
+    if firebase_service.is_firebase_enabled():
+        cloud_cat = await asyncio.to_thread(firebase_service.fetch_projects_catalog)
+        if cloud_cat:
+            return cloud_cat
+
+    # Fallback caso esteja rodando localmente no PC onde existe B:\Repos
+    try:
+        from service.workspace_manager import AntigravityWorkspaceManager
+        wm = AntigravityWorkspaceManager()
+        cat, _, _ = wm.build_projects_and_chats_catalog(force_refresh=False)
+        return cat
+    except Exception:
+        return {"repos_root": "B:\\Repos", "total_projects": 0, "projects": [], "general_conversations": []}
+
+
 @app.post("/api/chat/action")
 async def trigger_remote_action(body: RemoteActionSchema):
     cfg = storage.get_settings()
     lan_ip = cfg.get("target_pc_ip") or pc_state_cache.get("local_ip") or ""
     lan_port = int(cfg.get("target_pc_port") or 8092)
+    payload_dict = {
+        "action": body.action,
+        "text": body.text or "",
+        "conversation_id": body.conversation_id,
+        "project_id": body.project_id,
+        "project_path": body.project_path,
+        "source": "web_action",
+    }
 
     # 1. Tentativa direta via LAN (quando rodando no CasaOS)
     if not IS_VERCEL and lan_ip:
@@ -279,7 +320,7 @@ async def trigger_remote_action(body: RemoteActionSchema):
             lan_ip,
             lan_port,
             "/command",
-            {"action": body.action, "text": body.text or "", "source": "web_action"},
+            payload_dict,
         )
         if direct_res and direct_res.get("ok"):
             return {"ok": True, "delivery": "lan_direct", "result": direct_res}
@@ -291,6 +332,7 @@ async def trigger_remote_action(body: RemoteActionSchema):
             action=body.action,
             text=body.text or "",
             source="web_action",
+            extra={k: v for k, v in payload_dict.items() if v and k not in ("action", "text", "source")},
         )
         if not cmd_doc:
             raise HTTPException(status_code=502, detail="Falha ao enviar ação para o Firebase Firestore.")

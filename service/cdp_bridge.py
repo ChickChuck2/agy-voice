@@ -418,3 +418,137 @@ class AntigravityCDPBridge:
         except Exception as exc:
             dbg.error("CDP", f"Exceção ao injetar/enviar mensagem via CDP: {exc}")
             return False
+
+    def launch_antigravity_ide_if_closed(self) -> bool:
+        """
+        Inicia o aplicativo do Antigravity IDE caso ele não esteja aberto.
+        Usa o executável oficial com `--remote-debugging-port=9000`.
+        """
+        active = self.get_active_chat_from_http_only()
+        if active:
+            return True
+
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Antigravity" / "Antigravity.exe",
+            Path("C:/Users/chick/AppData/Local/Programs/Antigravity/Antigravity.exe"),
+        ]
+        exe_path: Optional[Path] = None
+        for c in candidates:
+            if c.exists():
+                exe_path = c
+                break
+
+        if not exe_path:
+            dbg.error("CDP", "Executável do Antigravity não encontrado em AppData/Local/Programs/Antigravity.")
+            return False
+
+        try:
+            dbg.info("CDP", f"Iniciando Antigravity IDE: {exe_path} --remote-debugging-port=9000")
+            subprocess.Popen(
+                [str(exe_path), "--remote-debugging-port=9000"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=0x00000008,  # DETACHED_PROCESS
+            )
+            # Aguarda a porta CDP subir
+            for _ in range(20):
+                time.sleep(0.5)
+                if self.get_active_chat_from_http_only() or self.fetch_raw_targets(9000):
+                    dbg.info("CDP", "Antigravity IDE iniciado e respondendo na porta CDP 9000!")
+                    return True
+            return True
+        except Exception as exc:
+            dbg.error("CDP", f"Erro ao iniciar Antigravity IDE: {exc}")
+            return False
+
+    def switch_to_conversation(self, target_conv_id: str) -> bool:
+        """
+        Comanda a janela do Antigravity IDE via CDP para navegar até `/c/<target_conv_id>`.
+        """
+        active = self.get_active_chat_from_http_only() or self.find_active_chat(verbose=False)
+        if not active or not active.ws_url:
+            return False
+
+        target_url = f"/c/{target_conv_id}"
+
+        async def _do_switch():
+            async with websockets.connect(active.ws_url) as ws:
+                js_nav = f"""
+                (() => {{
+                    const link = document.querySelector('a[href*="{target_conv_id}"]');
+                    if (link) {{
+                        link.click();
+                        return {{ method: 'click_sidebar_link', href: link.getAttribute('href') }};
+                    }}
+                    // Se não tiver o link direto na sidebar visível, navega via History API ou location
+                    if (window.history && window.history.pushState) {{
+                        window.history.pushState(null, '', '{target_url}');
+                        window.dispatchEvent(new PopStateEvent('popstate'));
+                        return {{ method: 'history_pushState', url: '{target_url}' }};
+                    }}
+                    window.location.href = '{target_url}';
+                    return {{ method: 'location_href', url: '{target_url}' }};
+                }})()
+                """
+                resp = await self._cdp_call(
+                    ws,
+                    active.target_id,
+                    "Runtime.evaluate",
+                    {"expression": js_nav, "returnByValue": True},
+                )
+                val = resp.get("result", {}).get("result", {}).get("value", {})
+                dbg.info("CDP", f"Navegação para conversa {target_conv_id} acionada", **val)
+                return True
+
+        try:
+            return asyncio.run(_do_switch())
+        except Exception as exc:
+            dbg.error("CDP", f"Erro ao trocar para a conversa {target_conv_id}: {exc}")
+            return False
+
+    def new_conversation_in_project(self, project_id: str = "") -> bool:
+        """
+        Navega o Antigravity IDE para uma nova conversa vinculada ao projeto desejado.
+        """
+        active = self.get_active_chat_from_http_only() or self.find_active_chat(verbose=False)
+        if not active or not active.ws_url:
+            return False
+
+        target_url = f"/?project={project_id}" if project_id else "/"
+
+        async def _do_new():
+            async with websockets.connect(active.ws_url) as ws:
+                js_new = f"""
+                (() => {{
+                    if ('{project_id}') {{
+                        const projLink = document.querySelector('a[href*="project={project_id}"]');
+                        if (projLink) {{
+                            projLink.click();
+                            return {{ method: 'click_project_new_chat', href: projLink.getAttribute('href') }};
+                        }}
+                    }}
+                    const newBtn = document.querySelector('a[href="/"], button[aria-label="New Conversation"]');
+                    if (newBtn) {{
+                        newBtn.click();
+                        return {{ method: 'click_new_convo_button' }};
+                    }}
+                    window.location.href = '{target_url}';
+                    return {{ method: 'location_href', url: '{target_url}' }};
+                }})()
+                """
+                resp = await self._cdp_call(
+                    ws,
+                    active.target_id,
+                    "Runtime.evaluate",
+                    {"expression": js_new, "returnByValue": True},
+                )
+                val = resp.get("result", {}).get("result", {}).get("value", {})
+                dbg.info("CDP", f"Nova conversa acionada ({target_url})", **val)
+                return True
+
+        try:
+            return asyncio.run(_do_new())
+        except Exception as exc:
+            dbg.error("CDP", f"Erro ao iniciar nova conversa: {exc}")
+            return False

@@ -27,8 +27,9 @@ logger = logging.getLogger("agyvoice.firebase")
 PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "testproject-49566")
 FIRESTORE_BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT_ID}/databases/(default)/documents"
 
-# Se o último heartbeat do PC tiver mais de 14 segundos, consideramos o serviço do PC offline
-PC_ONLINE_TTL_SEC = 14.0
+# Se o último heartbeat do PC tiver mais de 120 segundos, consideramos o serviço do PC offline
+# (com Heartbeat esparso a cada 45-60s e Delta-Push imediato quando há ação)
+PC_ONLINE_TTL_SEC = 120.0
 
 
 def is_firebase_enabled() -> bool:
@@ -214,6 +215,28 @@ def push_remote_command(
     if res:
         return payload
     return None
+
+
+def publish_projects_catalog(catalog_payload: Dict[str, Any]) -> bool:
+    """
+    Publica o catálogo completo de B:\Repos + Conversas no documento `agyvoice_state/projects_catalog`.
+    Chamado APENAS quando o hash do catálogo muda (economia de cota!).
+    """
+    payload_copy = dict(catalog_payload)
+    payload_copy["last_updated"] = time.time()
+    fields = {str(k): _to_firestore_val(v) for k, v in payload_copy.items()}
+    res = _firestore_request("PATCH", "agyvoice_state/projects_catalog", {"fields": fields}, timeout=6.0)
+    return res is not None
+
+
+def fetch_projects_catalog() -> Optional[Dict[str, Any]]:
+    """
+    Lê o catálogo de B:\Repos e conversas armazenado no Firestore.
+    """
+    doc = _firestore_request("GET", "agyvoice_state/projects_catalog", timeout=5.0)
+    if not doc or "fields" not in doc:
+        return None
+    return {k: _from_firestore_val(v) for k, v in doc["fields"].items()}
 
 
 def poll_pending_commands(max_age_sec: int = 180) -> List[Dict[str, Any]]:
