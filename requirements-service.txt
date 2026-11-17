@@ -1,0 +1,9 @@
+# Dependências completas para o Serviço Local do Windows (service/main.py)
+-r requirements.txt
+SpeechRecognition>=3.10.4
+PyAudio>=0.2.14
+edge-tts>=6.1.12
+pygame>=2.6.0
+websockets>=12.0
+colorama>=0.4.6
+keyboard>=0.13.5

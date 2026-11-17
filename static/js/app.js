@@ -1,0 +1,711 @@
+/* ==========================================================================
+   AGY-Voice v2.0 • Frontend Controller (CasaOS & Vercel Cloud UI)
+   ========================================================================== */
+
+const TOKEN_KEY = "agyvoice_auth_token";
+const BROWSER_TTS_KEY = "agyvoice_browser_auto_tts";
+
+let currentState = null;
+let currentSettings = {};
+let lastSeenAgentStep = -1;
+let hasInitializedSteps = false;
+let browserAutoTTS = localStorage.getItem(BROWSER_TTS_KEY) === "true";
+let sseSource = null;
+let pollTimer = null;
+
+// Web Speech API (Reconhecimento de Voz no Celular / Navegador)
+let recognition = null;
+let isRemoteListening = false;
+
+//mapeamento amigável dos estados do serviço local no PC
+const STATE_LABELS = {
+    OFFLINE: {
+        title: "PC Offline ou Serviço Parado",
+        desc: "Ligue o computador ou execute run_voice.bat no PC",
+        icon: "fa-power-off",
+        cls: "state-offline"
+    },
+    INIT: {
+        title: "Inicializando Serviço...",
+        desc: "Conectando ao Antigravity IDE na porta 9000",
+        icon: "fa-spinner fa-spin",
+        cls: "state-busy"
+    },
+    INIT_DIAGNOSTICS: {
+        title: "Auto-Diagnóstico no PC",
+        desc: "Verificando microfone e ponte CDP...",
+        icon: "fa-stethoscope",
+        cls: "state-busy"
+    },
+    IDLE_LISTENING: {
+        title: "Ocioso • Escutando no PC & Web",
+        desc: "Pronto para receber comandos por voz ou texto",
+        icon: "fa-ear-listen",
+        cls: "state-listening"
+    },
+    MIC_MUTED: {
+        title: "Modo Silencioso (Mic do PC Mutado)",
+        desc: "Apenas comandos remotos via Web/Celular ativos",
+        icon: "fa-microphone-slash",
+        cls: "state-offline"
+    },
+    CAPTURING_COMMAND: {
+        title: "Ouvindo Comando no PC...",
+        desc: "Capturando fala no microfone físico do PC",
+        icon: "fa-microphone-lines",
+        cls: "state-listening"
+    },
+    INJECTING_CDP: {
+        title: "Injetando Comando no IDE...",
+        desc: "Enviando prompt via Chrome DevTools Protocol (<5ms)",
+        icon: "fa-bolt",
+        cls: "state-busy"
+    },
+    WAITING_AGENT_RESPONSE: {
+        title: "Antigravity Executando no IDE...",
+        desc: "Aguardando a conclusão da resposta do agente",
+        icon: "fa-brain",
+        cls: "state-busy"
+    },
+    PROMPT_READ_CHOICE: {
+        title: "Perguntando: 'Ler Resposta?'",
+        desc: "Responda Sim/Não no PC ou clique nos botões abaixo",
+        icon: "fa-circle-question",
+        cls: "state-question"
+    },
+    READING_TTS: {
+        title: "Lendo Resposta em Voz Alta no PC",
+        desc: "Reproduzindo voz neural pt-BR-AntonioNeural",
+        icon: "fa-volume-high",
+        cls: "state-listening"
+    }
+};
+
+function getToken() {
+    return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+function setToken(token) {
+    localStorage.setItem(TOKEN_KEY, token);
+}
+
+async function apiFetch(url, options = {}) {
+    const headers = {
+        "Content-Type": "application/json",
+        "X-Auth-Token": getToken(),
+        ...(options.headers || {})
+    };
+    const resp = await fetch(url, { ...options, headers });
+    if (resp.status === 401) {
+        showAuthModal();
+        throw new Error("Não autorizado");
+    }
+    return resp;
+}
+
+function showToast(message, icon = "fa-circle-check") {
+    const stack = document.getElementById("toast-container");
+    if (!stack) return;
+    const item = document.createElement("div");
+    item.className = "toast-item";
+    item.innerHTML = `<i class="fa-solid ${icon}" style="color: var(--cyan-primary)"></i><span>${escapeHtml(message)}</span>`;
+    stack.appendChild(item);
+    setTimeout(() => {
+        item.style.opacity = "0";
+        setTimeout(() => item.remove(), 250);
+    }, 3400);
+}
+
+function escapeHtml(str) {
+    return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function formatMarkdownSimple(rawText) {
+    let html = escapeHtml(rawText || "");
+    // Blocos de código ```...```
+    html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
+        return `<pre><code>${code.trim()}</code></pre>`;
+    });
+    // Código inline `...`
+    html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    // Negrito **...**
+    html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    // Links markdown [label](url)
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color: var(--cyan-primary)">$1</a>');
+    // Quebras de parágrafo
+    const paragraphs = html.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, "<br>")}</p>`);
+    return paragraphs.join("");
+}
+
+function stripMarkdownForSpeech(text) {
+    return String(text || "")
+        .replace(/```[\s\S]*?```/g, " [bloco de código] ")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/[*_#>-]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+/* ==========================================================================
+   Renderização de Estado e Mensagens
+   ========================================================================== */
+
+function updateUIWithState(state, settings = null) {
+    currentState = state || {};
+    if (settings) {
+        currentSettings = settings;
+        renderQuickPrompts(settings.quick_prompts || []);
+        const wakeBtn = document.getElementById("btn-wakeoncasa");
+        if (wakeBtn && settings.wakeoncasa_url) {
+            wakeBtn.href = settings.wakeoncasa_url;
+        }
+    }
+
+    const pcOnline = Boolean(currentState.pc_online);
+    const ideConnected = Boolean(currentState.ide_connected);
+    const activeProject = currentState.active_project || (ideConnected ? "Antigravity IDE" : "Nenhum chat");
+    const assistantState = pcOnline ? (currentState.assistant_state || "IDLE_LISTENING") : "OFFLINE";
+    const agentBusy = Boolean(currentState.agent_busy);
+
+    // 1. Pill PC Status
+    const pillPc = document.getElementById("pill-pc-status");
+    const lblPc = document.getElementById("label-pc-status");
+    const wakeBtn = document.getElementById("btn-wakeoncasa");
+    if (pcOnline) {
+        pillPc.className = "telemetry-pill online";
+        lblPc.textContent = `PC Online (${currentState.hostname || "Windows"})`;
+        wakeBtn.classList.add("hidden");
+    } else {
+        pillPc.className = "telemetry-pill offline";
+        lblPc.textContent = "PC Offline";
+        wakeBtn.classList.remove("hidden");
+    }
+
+    // 2. Pill Projeto Ativo no IDE
+    const lblIde = document.getElementById("label-ide-project");
+    if (pcOnline && ideConnected) {
+        lblIde.textContent = `IDE: ${activeProject}`;
+        document.getElementById("chat-project-heading").textContent = `Conversa Ativa • ${activeProject}`;
+    } else if (pcOnline) {
+        lblIde.textContent = "IDE: Janela fechada";
+        document.getElementById("chat-project-heading").textContent = "Antigravity IDE (Aguardando abrir janela)";
+    } else {
+        lblIde.textContent = "IDE: Desconectado";
+    }
+
+    // 3. Pill Modo de Conexão
+    const lblSync = document.getElementById("label-sync-mode");
+    const mode = currentState.connection_mode === "lan_direct" ? "LAN Direta (<10ms)" : "Firestore Cloud";
+    lblSync.textContent = mode;
+
+    // 4. IP do PC
+    document.getElementById("pc-ip-badge").textContent = currentState.local_ip ? `${currentState.local_ip}:8092` : "Nuvem";
+
+    // 5. Banner de Estado do Serviço no PC
+    const stateMeta = STATE_LABELS[assistantState] || STATE_LABELS.IDLE_LISTENING;
+    const banner = document.getElementById("pc-assistant-banner");
+    banner.className = `assistant-state-box ${stateMeta.cls}`;
+    document.getElementById("pc-state-icon").className = `fa-solid ${stateMeta.icon}`;
+    document.getElementById("pc-state-title").textContent = stateMeta.title;
+    document.getElementById("pc-state-desc").textContent = stateMeta.desc;
+
+    // 6. Alerta Interativo quando o PC pergunta "Ler resposta?"
+    const confirmBox = document.getElementById("read-confirm-banner");
+    if (pcOnline && assistantState === "PROMPT_READ_CHOICE") {
+        confirmBox.classList.remove("hidden");
+    } else {
+        confirmBox.classList.add("hidden");
+    }
+
+    // 7. Badge Agente Executando
+    const busyBadge = document.getElementById("agent-busy-badge");
+    if (pcOnline && (agentBusy || assistantState === "WAITING_AGENT_RESPONSE")) {
+        busyBadge.classList.remove("hidden");
+    } else {
+        busyBadge.classList.add("hidden");
+    }
+
+    // 8. Estado dos Botões de Hardware
+    const btnPcMic = document.getElementById("btn-toggle-pc-mic");
+    const lblPcMic = document.getElementById("lbl-pc-mic-state");
+    if (currentState.mic_muted) {
+        btnPcMic.className = "hw-btn muted";
+        lblPcMic.textContent = "Mutado";
+    } else {
+        btnPcMic.className = "hw-btn active";
+        lblPcMic.textContent = "Escutando";
+    }
+
+    const btnAutoRead = document.getElementById("btn-toggle-pc-autoread");
+    const lblAutoRead = document.getElementById("lbl-pc-autoread-state");
+    if (currentState.auto_read_pc) {
+        btnAutoRead.className = "hw-btn active";
+        lblAutoRead.textContent = "Sempre Ler";
+    } else {
+        btnAutoRead.className = "hw-btn";
+        lblAutoRead.textContent = "Perguntar";
+    }
+
+    updateBrowserTTSButton();
+
+    // 9. Mensagens da Conversa
+    renderChatMessages(currentState.recent_messages || []);
+}
+
+function renderQuickPrompts(prompts) {
+    const container = document.getElementById("quick-prompts-list");
+    if (!container) return;
+    container.innerHTML = "";
+    prompts.forEach(item => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "prompt-chip";
+        btn.innerHTML = `<i class="fa-solid fa-terminal"></i><span>${escapeHtml(item.label)}</span>`;
+        btn.onclick = () => sendPromptToIDE(item.prompt, "quick_prompt");
+        container.appendChild(btn);
+    });
+}
+
+let renderedMessagesSignature = "";
+
+function renderChatMessages(messages) {
+    const feed = document.getElementById("chat-messages-feed");
+    if (!feed) return;
+
+    const sig = JSON.stringify(messages.map(m => `${m.role}:${m.step_index}:${(m.text || "").length}`));
+    if (sig === renderedMessagesSignature) return;
+    renderedMessagesSignature = sig;
+
+    if (!messages.length) {
+        feed.innerHTML = `
+            <div class="empty-chat-state">
+                <i class="fa-solid fa-comments"></i>
+                <h3>Nenhuma mensagem recente nesta conversa</h3>
+                <p>Envie um comando por voz ou texto abaixo para iniciar ou continuar o trabalho no Antigravity IDE.</p>
+            </div>
+        `;
+        return;
+    }
+
+    feed.innerHTML = "";
+    let newestAgentMsg = null;
+
+    messages.forEach(msg => {
+        const isUser = msg.role === "user";
+        const card = document.createElement("article");
+        card.className = `msg-card ${isUser ? "role-user" : "role-agent"}`;
+
+        const authorIcon = isUser ? "fa-user-astronaut" : "fa-robot";
+        const authorLabel = isUser ? "VOCÊ" : "ANTIGRAVITY IDE";
+        const stepBadge = msg.step_index ? `Step #${msg.step_index}` : "";
+
+        const encodedText = encodeURIComponent(msg.text || "");
+
+        card.innerHTML = `
+            <div class="msg-meta">
+                <span class="msg-author">
+                    <i class="fa-solid ${authorIcon}"></i> ${authorLabel}
+                    <small style="font-weight:400; color:var(--text-muted)">${stepBadge}</small>
+                </span>
+                <div class="msg-actions">
+                    <button type="button" class="msg-action-btn" onclick="speakInBrowser(decodeURIComponent('${encodedText}'))" title="Ouvir esta mensagem neste dispositivo">
+                        <i class="fa-solid fa-headphones"></i> Ouvir Aqui
+                    </button>
+                    <button type="button" class="msg-action-btn" onclick="copyMessageText(decodeURIComponent('${encodedText}'))" title="Copiar texto">
+                        <i class="fa-regular fa-copy"></i>
+                    </button>
+                </div>
+            </div>
+            <div class="msg-body">${formatMarkdownSimple(msg.text)}</div>
+        `;
+        feed.appendChild(card);
+
+        if (!isUser) {
+            newestAgentMsg = msg;
+        }
+    });
+
+    feed.scrollTop = feed.scrollHeight;
+
+    // Se chegou uma resposta nova do agente e "Voz Aqui (Web)" estiver ligada, lê automaticamente no celular/navegador!
+    if (newestAgentMsg && newestAgentMsg.step_index) {
+        if (!hasInitializedSteps) {
+            lastSeenAgentStep = newestAgentMsg.step_index;
+            hasInitializedSteps = true;
+        } else if (newestAgentMsg.step_index > lastSeenAgentStep) {
+            lastSeenAgentStep = newestAgentMsg.step_index;
+            showToast("Nova resposta do Antigravity recebida!", "fa-robot");
+            if (browserAutoTTS) {
+                speakInBrowser(newestAgentMsg.text);
+            }
+        }
+    } else {
+        hasInitializedSteps = true;
+    }
+}
+
+/* ==========================================================================
+   Ações Remotas e Envio de Prompts para o Antigravity IDE
+   ========================================================================== */
+
+async function sendPromptToIDE(text, source = "web_text") {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+
+    const btnSend = document.getElementById("btn-send-prompt");
+    const textarea = document.getElementById("prompt-textarea");
+    if (btnSend) btnSend.disabled = true;
+
+    try {
+        const resp = await apiFetch("/api/chat/send", {
+            method: "POST",
+            body: JSON.stringify({ text: clean, source })
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            throw new Error(data.detail || "Falha ao enviar comando");
+        }
+        if (textarea && source === "web_text") {
+            textarea.value = "";
+            textarea.style.height = "auto";
+        }
+        const via = data.delivery === "lan_direct" ? "LAN Direta (<10ms)" : "Nuvem Firestore";
+        showToast(`Comando enviado ao Antigravity (${via})!`, "fa-paper-plane");
+        setTimeout(refreshStatusNow, 650);
+    } catch (err) {
+        showToast(err.message || "Erro ao enviar comando", "fa-triangle-exclamation");
+    } finally {
+        if (btnSend) btnSend.disabled = false;
+    }
+}
+
+async function triggerRemoteAction(actionName, extraText = "") {
+    try {
+        const resp = await apiFetch("/api/chat/action", {
+            method: "POST",
+            body: JSON.stringify({ action: actionName, text: extraText })
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            throw new Error(data.detail || "Erro ao enviar ação");
+        }
+        showToast(`Ação enviada ao PC: ${actionName}`, "fa-bolt");
+        setTimeout(refreshStatusNow, 500);
+    } catch (err) {
+        showToast(err.message || "Falha ao executar ação remota", "fa-triangle-exclamation");
+    }
+}
+
+/* ==========================================================================
+   Voz no Navegador / Celular (Web Speech API STT + SpeechSynthesis TTS)
+   ========================================================================== */
+
+function setupWebSpeechRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const orbBtn = document.getElementById("btn-remote-mic");
+    const compMicBtn = document.getElementById("btn-composer-mic");
+    const orbCaption = document.getElementById("orb-status-text");
+    const previewBubble = document.getElementById("live-transcript-preview");
+    const textarea = document.getElementById("prompt-textarea");
+
+    if (!SpeechRec) {
+        if (orbCaption) {
+            orbCaption.textContent = "Seu navegador não suporta ditado por voz nativo (use Chrome/Edge/Safari).";
+        }
+        return;
+    }
+
+    recognition = new SpeechRec();
+    recognition.lang = "pt-BR";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+        isRemoteListening = true;
+        orbBtn.classList.add("listening");
+        compMicBtn.classList.add("listening");
+        orbCaption.textContent = "Ouvindo você... Pode falar o comando!";
+        previewBubble.classList.remove("hidden");
+        previewBubble.textContent = "...";
+    };
+
+    recognition.onresult = (event) => {
+        let interim = "";
+        let finalTranscript = "";
+        for (let i = event.resultIndex; i < event.results.length; ++i) {
+            const transcript = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+                finalTranscript += transcript;
+            } else {
+                interim += transcript;
+            }
+        }
+        const currentText = (finalTranscript || interim).trim();
+        if (currentText) {
+            previewBubble.textContent = `"${currentText}"`;
+        }
+        if (finalTranscript.trim()) {
+            const cleaned = finalTranscript.trim().replace(/^antigravity[\s,.:;-]*/i, "").trim() || finalTranscript.trim();
+            const autoSend = document.getElementById("chk-auto-send-voice")?.checked;
+            if (autoSend) {
+                sendPromptToIDE(cleaned, "web_voice");
+            } else if (textarea) {
+                textarea.value = (textarea.value ? textarea.value + " " : "") + cleaned;
+                textarea.focus();
+            }
+        }
+    };
+
+    recognition.onerror = (event) => {
+        orbCaption.textContent = `Microfone Web: ${event.error === "not-allowed" ? "Permissão negada pelo navegador" : "Toque para falar"}`;
+    };
+
+    recognition.onend = () => {
+        isRemoteListening = false;
+        orbBtn.classList.remove("listening");
+        compMicBtn.classList.remove("listening");
+        orbCaption.textContent = "Toque para falar com o Antigravity de longe";
+        setTimeout(() => {
+            if (!isRemoteListening) previewBubble.classList.add("hidden");
+        }, 2800);
+    };
+
+    const toggleMic = () => {
+        if (isRemoteListening) {
+            recognition.stop();
+        } else {
+            if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+            try {
+                recognition.start();
+            } catch (e) {
+                console.warn(e);
+            }
+        }
+    };
+
+    orbBtn.addEventListener("click", toggleMic);
+    compMicBtn.addEventListener("click", toggleMic);
+}
+
+function speakInBrowser(text) {
+    if (!("speechSynthesis" in window)) {
+        showToast("Seu navegador não suporta leitura em voz alta (TTS).", "fa-volume-xmark");
+        return;
+    }
+    window.speechSynthesis.cancel();
+    const clean = stripMarkdownForSpeech(text);
+    if (!clean) return;
+
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = "pt-BR";
+    utter.rate = 1.08;
+    const voices = window.speechSynthesis.getVoices();
+    const ptVoice = voices.find(v => v.lang.toLowerCase().includes("pt-br")) || voices.find(v => v.lang.toLowerCase().includes("pt"));
+    if (ptVoice) utter.voice = ptVoice;
+    window.speechSynthesis.speak(utter);
+    showToast("Lendo resposta neste dispositivo...", "fa-headphones");
+}
+
+function toggleBrowserAutoTTS() {
+    browserAutoTTS = !browserAutoTTS;
+    localStorage.setItem(BROWSER_TTS_KEY, String(browserAutoTTS));
+    updateBrowserTTSButton();
+    showToast(
+        browserAutoTTS ? "Leitura automática neste navegador ATIVADA!" : "Leitura automática no navegador desativada.",
+        "fa-headphones"
+    );
+}
+
+function updateBrowserTTSButton() {
+    const btn = document.getElementById("btn-browser-tts");
+    const lbl = document.getElementById("lbl-browser-tts-state");
+    if (!btn || !lbl) return;
+    if (browserAutoTTS) {
+        btn.className = "hw-btn active";
+        lbl.textContent = "Auto-Ler ON";
+    } else {
+        btn.className = "hw-btn";
+        lbl.textContent = "Desativado";
+    }
+}
+
+function stopAllSpeech() {
+    if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+    }
+    triggerRemoteAction("stop_speaking_pc");
+}
+
+function copyMessageText(text) {
+    navigator.clipboard.writeText(text || "");
+    showToast("Texto copiado para a área de transferência!", "fa-copy");
+}
+
+/* ==========================================================================
+   Sincronização SSE + Polling (CasaOS & Vercel Serverless)
+   ========================================================================== */
+
+async function refreshStatusNow() {
+    try {
+        const resp = await apiFetch("/api/status");
+        const data = await resp.json();
+        updateUIWithState(data.state, data.settings);
+    } catch (err) {
+        console.debug("Status poll:", err.message);
+    }
+}
+
+function startRealtimeSync() {
+    refreshStatusNow();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(refreshStatusNow, 2200);
+
+    if (sseSource) sseSource.close();
+    const token = getToken();
+    if (!token) return;
+
+    try {
+        sseSource = new EventSource(`/api/stream-status?token=${encodeURIComponent(token)}`);
+        sseSource.onmessage = (event) => {
+            try {
+                const payload = JSON.parse(event.data);
+                if (payload.type === "state_update" && payload.state) {
+                    updateUIWithState(payload.state);
+                }
+            } catch (e) {
+                console.warn("SSE parse error:", e);
+            }
+        };
+        sseSource.onerror = () => {
+            // Na Vercel Serverless o SSE fecha após o snapshot inicial e o pollTimer de 2.2s assume automaticamente
+            sseSource.close();
+        };
+    } catch (e) {
+        console.debug("SSE fallback para polling:", e);
+    }
+}
+
+/* ==========================================================================
+   Autenticação & Configurações
+   ========================================================================== */
+
+function showAuthModal() {
+    document.getElementById("modal-auth")?.classList.remove("hidden");
+}
+
+function hideAuthModal() {
+    document.getElementById("modal-auth")?.classList.add("hidden");
+}
+
+function logoutApp() {
+    localStorage.removeItem(TOKEN_KEY);
+    closeSettingsModal();
+    showAuthModal();
+}
+
+function openSettingsModal() {
+    document.getElementById("inp-target-ip").value = currentSettings.target_pc_ip || currentState?.local_ip || "";
+    document.getElementById("inp-target-port").value = currentSettings.target_pc_port || 8092;
+    document.getElementById("inp-wakeoncasa-url").value = currentSettings.wakeoncasa_url || "https://wake-on-casa.vercel.app";
+    document.getElementById("modal-settings")?.classList.remove("hidden");
+}
+
+function closeSettingsModal() {
+    document.getElementById("modal-settings")?.classList.add("hidden");
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+    setupWebSpeechRecognition();
+
+    // Form Composer
+    const composerForm = document.getElementById("chat-composer-form");
+    const textarea = document.getElementById("prompt-textarea");
+
+    textarea.addEventListener("input", () => {
+        textarea.style.height = "auto";
+        textarea.style.height = Math.min(textarea.scrollHeight, 120) + "px";
+    });
+
+    textarea.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            composerForm.requestSubmit();
+        }
+    });
+
+    composerForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        sendPromptToIDE(textarea.value, "web_text");
+    });
+
+    // Modal Settings
+    document.getElementById("btn-open-settings")?.addEventListener("click", openSettingsModal);
+    document.getElementById("form-settings")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const payload = {
+            target_pc_ip: document.getElementById("inp-target-ip").value.trim(),
+            target_pc_port: parseInt(document.getElementById("inp-target-port").value, 10) || 8092,
+            wakeoncasa_url: document.getElementById("inp-wakeoncasa-url").value.trim()
+        };
+        try {
+            const resp = await apiFetch("/api/settings", {
+                method: "PUT",
+                body: JSON.stringify(payload)
+            });
+            const data = await resp.json();
+            currentSettings = data.settings || payload;
+            closeSettingsModal();
+            showToast("Configurações salvas!", "fa-floppy-disk");
+            refreshStatusNow();
+        } catch (err) {
+            showToast("Erro ao salvar configurações", "fa-triangle-exclamation");
+        }
+    });
+
+    // Modal Login
+    document.getElementById("form-auth")?.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const pwd = document.getElementById("inp-auth-password").value;
+        const errEl = document.getElementById("auth-error-msg");
+        errEl.classList.add("hidden");
+        try {
+            const resp = await fetch("/api/auth/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ password: pwd })
+            });
+            if (!resp.ok) {
+                errEl.classList.remove("hidden");
+                return;
+            }
+            const data = await resp.json();
+            setToken(data.token);
+            hideAuthModal();
+            startRealtimeSync();
+        } catch (err) {
+            errEl.classList.remove("hidden");
+        }
+    });
+
+    // Verifica token salvo
+    try {
+        const verifyResp = await fetch("/api/auth/verify", {
+            headers: { "X-Auth-Token": getToken() }
+        });
+        const verifyData = await verifyResp.json();
+        if (verifyData.valid) {
+            hideAuthModal();
+            startRealtimeSync();
+        } else {
+            showAuthModal();
+        }
+    } catch (e) {
+        showAuthModal();
+    }
+});

@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AGY-Voice • Controle Remoto Antigravity IDE</title>
+    <meta name="theme-color" content="#07090e">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <!-- Background Neural Glows -->
+    <div class="ambient-bg">
+        <div class="glow-orb orb-cyan"></div>
+        <div class="glow-orb orb-violet"></div>
+        <div class="grid-overlay"></div>
+    </div>
+
+    <!-- Top Telemetry Header -->
+    <header class="topbar">
+        <div class="brand-group">
+            <div class="brand-logo">
+                <i class="fa-solid fa-wave-square"></i>
+                <span class="pulse-ring"></span>
+            </div>
+            <div class="brand-titles">
+                <h1>AGY-VOICE <span class="badge-version">v2.0</span></h1>
+                <p id="subtitle-telemetry">REMOTE IDE NEURAL BRIDGE</p>
+            </div>
+        </div>
+
+        <div class="telemetry-strip">
+            <!-- Status do PC Windows -->
+            <div id="pill-pc-status" class="telemetry-pill offline" title="Status do Computador onde roda o Antigravity IDE">
+                <span class="status-dot"></span>
+                <span id="label-pc-status">PC Offline</span>
+            </div>
+
+            <!-- Botão Rápido WakeOnCasa (aparece em destaque se o PC estiver desligado) -->
+            <a id="btn-wakeoncasa" href="https://wake-on-casa.vercel.app" target="_blank" rel="noopener" class="telemetry-pill action-wake hidden" title="Abrir WakeOnCasa para ligar o computador">
+                <i class="fa-solid fa-bolt"></i>
+                <span>WakeOnCasa</span>
+            </a>
+
+            <!-- Projeto Ativo no Antigravity IDE -->
+            <div id="pill-ide-project" class="telemetry-pill ide-pill" title="Projeto e conversa aberta atualmente no Antigravity IDE">
+                <i class="fa-solid fa-code-branch"></i>
+                <span id="label-ide-project">IDE: Aguardando...</span>
+            </div>
+
+            <!-- Modo de Conexão (LAN Direta vs Cloud Firestore) -->
+            <div id="pill-sync-mode" class="telemetry-pill sync-pill" title="Canal de comunicação ativo">
+                <i class="fa-solid fa-cloud"></i>
+                <span id="label-sync-mode">Nuvem</span>
+            </div>
+
+            <button id="btn-open-settings" class="icon-btn" title="Configurações e Atalhos">
+                <i class="fa-solid fa-sliders"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Cockpit Layout -->
+    <main class="cockpit-grid">
+        <!-- Coluna Esquerda: Orbe de Voz Remota + Controles Físicos do PC -->
+        <aside class="control-deck">
+            <!-- Card 1: Orbe de Voz Remota (Falar pelo Celular / Navegador) -->
+            <section class="deck-card voice-orb-card">
+                <div class="card-header">
+                    <span class="card-tag"><i class="fa-solid fa-microphone-lines"></i> VOZ REMOTA (WEB / CELULAR)</span>
+                    <label class="mini-switch" title="Enviar automaticamente para o Antigravity IDE assim que terminar de falar">
+                        <input type="checkbox" id="chk-auto-send-voice" checked>
+                        <span class="switch-slider"></span>
+                        <span class="switch-label">Auto-Enviar</span>
+                    </label>
+                </div>
+
+                <div class="orb-stage">
+                    <button id="btn-remote-mic" class="neural-orb" type="button" aria-label="Falar comando remoto">
+                        <div class="orb-waves">
+                            <span></span><span></span><span></span>
+                        </div>
+                        <div class="orb-core">
+                            <i id="icon-remote-mic" class="fa-solid fa-microphone"></i>
+                        </div>
+                    </button>
+                    <p id="orb-status-text" class="orb-caption">Toque para falar com o Antigravity de longe</p>
+                    <div id="live-transcript-preview" class="transcript-bubble hidden"></div>
+                </div>
+            </section>
+
+            <!-- Card 2: Estado Ao Vivo do Serviço no PC + Decisão Rápida de Leitura -->
+            <section class="deck-card pc-state-card">
+                <div class="card-header">
+                    <span class="card-tag"><i class="fa-solid fa-desktop"></i> SERVIÇO NO PC WINDOWS</span>
+                    <span id="pc-ip-badge" class="mono-tag">--</span>
+                </div>
+
+                <div id="pc-assistant-banner" class="assistant-state-box state-offline">
+                    <div class="state-icon-wrap">
+                        <i id="pc-state-icon" class="fa-solid fa-power-off"></i>
+                    </div>
+                    <div class="state-info">
+                        <strong id="pc-state-title">PC Desconectado</strong>
+                        <span id="pc-state-desc">Inicie o serviço no PC ou ligue a máquina</span>
+                    </div>
+                </div>
+
+                <!-- Alerta Interativo quando o PC pergunta "Ler resposta?" -->
+                <div id="read-confirm-banner" class="read-confirm-box hidden">
+                    <p><i class="fa-solid fa-bell"></i> O PC está perguntando: <strong>"Ler resposta?"</strong></p>
+                    <div class="confirm-actions">
+                        <button type="button" class="btn-confirm yes" onclick="triggerRemoteAction('confirm_read_yes')">
+                            <i class="fa-solid fa-volume-high"></i> Sim, Ler no PC
+                        </button>
+                        <button type="button" class="btn-confirm no" onclick="triggerRemoteAction('confirm_read_no')">
+                            <i class="fa-solid fa-forward-step"></i> Pular
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Grade de Controles de Áudio e Microfone (PC vs Navegador) -->
+                <div class="hardware-controls-grid">
+                    <button id="btn-toggle-pc-mic" type="button" class="hw-btn" onclick="triggerRemoteAction('toggle_pc_mic')" title="Ativa ou silencia o microfone físico conectado ao PC">
+                        <i class="fa-solid fa-microphone"></i>
+                        <div class="hw-btn-text">
+                            <span>Mic do PC</span>
+                            <small id="lbl-pc-mic-state">Ativo</small>
+                        </div>
+                    </button>
+
+                    <button id="btn-toggle-pc-autoread" type="button" class="hw-btn" onclick="triggerRemoteAction('toggle_auto_read_pc')" title="Lê todas as novas respostas na caixa de som do PC sem perguntar">
+                        <i class="fa-solid fa-volume-high"></i>
+                        <div class="hw-btn-text">
+                            <span>Auto-Ler no PC</span>
+                            <small id="lbl-pc-autoread-state">Perguntar</small>
+                        </div>
+                    </button>
+
+                    <button id="btn-browser-tts" type="button" class="hw-btn" onclick="toggleBrowserAutoTTS()" title="Lê as respostas do Antigravity em voz alta direto neste celular/navegador">
+                        <i class="fa-solid fa-headphones"></i>
+                        <div class="hw-btn-text">
+                            <span>Voz Aqui (Web)</span>
+                            <small id="lbl-browser-tts-state">Desativado</small>
+                        </div>
+                    </button>
+
+                    <button id="btn-pc-read-last" type="button" class="hw-btn" onclick="triggerRemoteAction('read_latest_pc')" title="Manda o PC ler a última resposta em voz alta agora">
+                        <i class="fa-solid fa-play"></i>
+                        <div class="hw-btn-text">
+                            <span>Ler Última (PC)</span>
+                            <small>Caixa de Som</small>
+                        </div>
+                    </button>
+                </div>
+
+                <button id="btn-stop-all-tts" type="button" class="btn-stop-tts" onclick="stopAllSpeech()">
+                    <i class="fa-solid fa-circle-stop"></i> Parar Qualquer Leitura em Voz Alta
+                </button>
+            </section>
+
+            <!-- Card 3: Comandos Rápidos de 1 Toque -->
+            <section class="deck-card quick-prompts-card">
+                <div class="card-header">
+                    <span class="card-tag"><i class="fa-solid fa-bolt-lightning"></i> COMANDOS RÁPIDOS</span>
+                </div>
+                <div id="quick-prompts-list" class="chips-container">
+                    <!-- Renderizado via JS -->
+                </div>
+            </section>
+        </aside>
+
+        <!-- Coluna Direita/Principal: Stream Ao Vivo da Conversa no Antigravity IDE -->
+        <section class="chat-panel">
+            <div class="chat-panel-header">
+                <div class="chat-header-left">
+                    <span class="live-indicator"><span class="live-dot"></span> STREAM DO IDE</span>
+                    <h2 id="chat-project-heading">Conversa Ativa no Antigravity</h2>
+                </div>
+                <div class="chat-header-actions">
+                    <span id="agent-busy-badge" class="busy-pill hidden">
+                        <i class="fa-solid fa-circle-notch fa-spin"></i> Agente executando no IDE...
+                    </span>
+                    <button type="button" class="icon-btn sm" onclick="refreshStatusNow()" title="Atualizar agora">
+                        <i class="fa-solid fa-rotate"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Feed de Mensagens (Sincronizado com transcript.jsonl do PC) -->
+            <div id="chat-messages-feed" class="chat-feed">
+                <div class="empty-chat-state">
+                    <i class="fa-solid fa-satellite-dish"></i>
+                    <h3>Sincronizando com o Antigravity IDE...</h3>
+                    <p>As mensagens da conversa aberta no seu computador aparecerão aqui em tempo real.</p>
+                </div>
+            </div>
+
+            <!-- Barra Inferior de Envio de Prompt Remoto -->
+            <form id="chat-composer-form" class="chat-composer">
+                <div class="composer-input-wrap">
+                    <textarea
+                        id="prompt-textarea"
+                        rows="1"
+                        placeholder="Digite um comando para injetar no Antigravity IDE (ou use o microfone)..."
+                        autocomplete="off"
+                    ></textarea>
+                    <button type="button" id="btn-composer-mic" class="composer-mic-btn" title="Ditar comando por voz">
+                        <i class="fa-solid fa-microphone"></i>
+                    </button>
+                </div>
+                <button type="submit" id="btn-send-prompt" class="btn-send-prompt">
+                    <span>Enviar</span>
+                    <i class="fa-solid fa-paper-plane"></i>
+                </button>
+            </form>
+        </section>
+    </main>
+
+    <!-- Modal de Configurações -->
+    <div id="modal-settings" class="modal-backdrop hidden">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3><i class="fa-solid fa-sliders"></i> Configurações da Ponte Remota</h3>
+                <button type="button" class="icon-btn sm" onclick="closeSettingsModal()">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <form id="form-settings" class="modal-body">
+                <div class="field-group">
+                    <label for="inp-target-ip">IP Local do PC Windows (Opcional — para entrega LAN direta via CasaOS)</label>
+                    <input type="text" id="inp-target-ip" placeholder="Ex: 192.168.15.10 (auto-detectado via nuvem)">
+                </div>
+                <div class="field-group">
+                    <label for="inp-target-port">Porta HTTP do Serviço Local no PC</label>
+                    <input type="number" id="inp-target-port" value="8092">
+                </div>
+                <div class="field-group">
+                    <label for="inp-wakeoncasa-url">URL do seu painel WakeOnCasa (atalho quando o PC estiver desligado)</label>
+                    <input type="url" id="inp-wakeoncasa-url" placeholder="https://wake-on-casa.vercel.app">
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" onclick="logoutApp()">
+                        <i class="fa-solid fa-lock"></i> Bloquear Sessão
+                    </button>
+                    <button type="submit" class="btn-primary">
+                        <i class="fa-solid fa-floppy-disk"></i> Salvar
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal de Autenticação (Mesmo padrão de segurança do WakeOnCasa) -->
+    <div id="modal-auth" class="modal-backdrop hidden">
+        <div class="modal-card auth-card">
+            <div class="auth-logo">
+                <i class="fa-solid fa-shield-halved"></i>
+            </div>
+            <h3>Acesso Remoto AGY-Voice</h3>
+            <p>Digite sua senha para controlar o Antigravity IDE à distância.</p>
+            <form id="form-auth">
+                <input type="password" id="inp-auth-password" placeholder="Senha de acesso..." required autofocus>
+                <p id="auth-error-msg" class="auth-error hidden">Senha incorreta.</p>
+                <button type="submit" class="btn-primary full-w">
+                    <i class="fa-solid fa-unlock-keyhole"></i> Desbloquear Painel
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Container de Toasts -->
+    <div id="toast-container" class="toast-stack"></div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

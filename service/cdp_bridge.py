@@ -1,0 +1,420 @@
+"""
+cdp_bridge.py - Ponte Chrome DevTools Protocol (CDP) ultrarrápida e leve para o Antigravity IDE.
+
+Conecta APENAS ao target específico da conversa (`/c/<conversation-id>`) listado em
+`http://127.0.0.1:9000/json/list`, sem nunca anexar debugger na janela principal (`workbench.html`)
+do VS Code — garantindo ZERO interferência, ZERO perda de foco e ZERO lag na IDE!
+"""
+
+import asyncio
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+import websockets
+
+from logger import dbg, log_execution_time
+
+CONVERSATION_URL_RE = re.compile(r"/c/([0-9a-fA-F-]{36})")
+
+
+@dataclass
+class ChatTargetInfo:
+    port: int
+    target_id: str
+    title: str
+    url: str
+    ws_url: str
+    conversation_id: Optional[str]
+    is_vscode_ide: bool = False
+    has_focus: bool = False
+    visibility_state: str = "unknown"
+    has_message_input: bool = False
+    is_agent_busy: bool = False
+
+
+class AntigravityCDPBridge:
+    """Gerencia a descoberta e injeção de mensagens no chat aberto da Antigravity IDE via CDP."""
+
+    def __init__(self, base_port: int = 9000, port_range: int = 2) -> None:
+        self.base_port = base_port
+        self.port_range = port_range
+        self._msg_id = 0
+
+    def _next_id(self) -> int:
+        self._msg_id += 1
+        return self._msg_id
+
+    def get_candidate_ports(self) -> List[int]:
+        # Porta 9000 sempre em primeiro lugar para resposta imediata (< 3ms)
+        ports = [self.base_port]
+        for offset in range(1, self.port_range + 1):
+            for p in (self.base_port + offset, self.base_port - offset):
+                if 1 <= p <= 65535 and p not in ports:
+                    ports.append(p)
+        return ports
+
+    def fetch_raw_targets(self, port: int, timeout: float = 0.4) -> List[Dict[str, Any]]:
+        url = f"http://127.0.0.1:{port}/json/list"
+        t0 = time.perf_counter()
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                targets = json.loads(raw)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                dbg.trace(
+                    "CDP",
+                    f"Targets HTTP lidos da porta {port}",
+                    count=len(targets),
+                    elapsed_ms=round(dt_ms, 1),
+                )
+                return targets if isinstance(targets, list) else []
+        except Exception as exc:
+            dbg.trace("CDP", f"Porta {port} sem resposta CDP ({exc})")
+            return []
+
+    def get_active_chat_from_http_only(self) -> Optional[ChatTargetInfo]:
+        """
+        Descobre a conversa ativa APENAS lendo o JSON HTTP de `/json/list` (sem abrir WebSocket!).
+        Ideal para o ChatWatcher rodar em background com ZERO impacto na IDE.
+        """
+        for port in self.get_candidate_ports():
+            raw_targets = self.fetch_raw_targets(port)
+            if not raw_targets:
+                continue
+            chat_targets: List[ChatTargetInfo] = []
+            for t in raw_targets:
+                url = t.get("url") or ""
+                ws_url = t.get("webSocketDebuggerUrl") or ""
+                m = CONVERSATION_URL_RE.search(url)
+                if not m or not ws_url:
+                    continue
+                conv_id = m.group(1)
+                is_ide = "hostvariant=antigravity-ide" in url.lower() or "extensionvariant=vs-code" in url.lower()
+                chat_targets.append(
+                    ChatTargetInfo(
+                        port=port,
+                        target_id=t.get("id", ""),
+                        title=t.get("title", ""),
+                        url=url,
+                        ws_url=ws_url,
+                        conversation_id=conv_id,
+                        is_vscode_ide=is_ide,
+                        has_message_input=True,
+                    )
+                )
+            if chat_targets:
+                chat_targets.sort(key=lambda c: (1 if c.is_vscode_ide else 0), reverse=True)
+                return chat_targets[0]
+        return None
+
+    async def _cdp_call(
+        self,
+        ws: Any,
+        target_id: str,
+        method: str,
+        params: Optional[Dict[str, Any]] = None,
+        timeout: float = 3.5,
+    ) -> Dict[str, Any]:
+        req_id = self._next_id()
+        payload: Dict[str, Any] = {"id": req_id, "method": method, "params": params or {}}
+        t0 = time.perf_counter()
+        dbg.trace_cdp_packet("SEND", target_id, payload)
+        await ws.send(json.dumps(payload))
+
+        while True:
+            raw_msg = await asyncio.wait_for(ws.recv(), timeout=timeout)
+            msg = json.loads(raw_msg)
+            if msg.get("id") == req_id:
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                dbg.trace_cdp_packet("RECV", target_id, msg, elapsed_ms=dt_ms)
+                return msg
+            else:
+                dbg.trace_cdp_packet("EVENT", target_id, msg)
+
+    async def _probe_chat_target(self, port: int, target: Dict[str, Any]) -> Optional[ChatTargetInfo]:
+        ws_url = target.get("webSocketDebuggerUrl")
+        target_id = target.get("id", "unknown")
+        title = target.get("title", "")
+        url = target.get("url", "")
+        if not ws_url:
+            return None
+
+        match = CONVERSATION_URL_RE.search(url)
+        if not match:
+            return None
+        conv_id = match.group(1)
+        is_ide = "hostvariant=antigravity-ide" in url.lower() or "extensionvariant=vs-code" in url.lower()
+
+        js_probe = """
+        (() => {
+            const msgInput = document.querySelector('[aria-label="Message input"][contenteditable="true"], [role="combobox"][contenteditable="true"], [role="textbox"][contenteditable="true"], textarea');
+            const cancelBtn = document.querySelector('[data-testid="input-cancel-button"], button[aria-label*="Cancel" i]');
+            return {
+                hasFocus: document.hasFocus(),
+                visibilityState: document.visibilityState || 'unknown',
+                hasMessageInput: !!msgInput,
+                isAgentBusy: !!cancelBtn,
+                title: document.title
+            };
+        })()
+        """
+        try:
+            async with websockets.connect(ws_url, open_timeout=1.5, close_timeout=1.0) as ws:
+                resp = await self._cdp_call(
+                    ws,
+                    target_id,
+                    "Runtime.evaluate",
+                    {"expression": js_probe, "returnByValue": True},
+                    timeout=2.0,
+                )
+                val = resp.get("result", {}).get("result", {}).get("value", {}) or {}
+                info = ChatTargetInfo(
+                    port=port,
+                    target_id=target_id,
+                    title=val.get("title") or title,
+                    url=url,
+                    ws_url=ws_url,
+                    conversation_id=conv_id,
+                    is_vscode_ide=is_ide,
+                    has_focus=bool(val.get("hasFocus")),
+                    visibility_state=str(val.get("visibilityState", "unknown")),
+                    has_message_input=bool(val.get("hasMessageInput")),
+                    is_agent_busy=bool(val.get("isAgentBusy")),
+                )
+                dbg.debug(
+                    "CDP:DOM",
+                    f"Chat Target inspecionado: {info.title[:52]}",
+                    port=port,
+                    target_id=target_id[:8],
+                    is_vscode_ide=info.is_vscode_ide,
+                    conv_id=info.conversation_id,
+                    has_input=info.has_message_input,
+                    has_focus=info.has_focus,
+                    busy=info.is_agent_busy,
+                )
+                return info
+        except Exception as exc:
+            dbg.trace("CDP:DOM", f"Falha ao sondar chat target {target_id[:8]}: {exc}")
+            return None
+
+    async def find_active_chat_Async(self, verbose: bool = True) -> Optional[ChatTargetInfo]:
+        """Localiza apenas targets de conversa (`/c/<uuid>`) sem nunca mexer no workbench do VS Code."""
+        candidates: List[ChatTargetInfo] = []
+        for port in self.get_candidate_ports():
+            raw_targets = self.fetch_raw_targets(port)
+            if not raw_targets:
+                continue
+            for t in raw_targets:
+                t_url = t.get("url") or ""
+                # Filtra ESTRITAMENTE targets que são páginas/iframes de conversa `/c/<uuid>`
+                if "/c/" not in t_url:
+                    continue
+                info = await self._probe_chat_target(port, t)
+                if info and info.has_message_input:
+                    candidates.append(info)
+            if candidates:
+                break
+
+        if not candidates:
+            if verbose:
+                dbg.warn("CDP", "Nenhum target de chat (`/c/...`) encontrado nas portas CDP", ports=self.get_candidate_ports())
+            return None
+
+        # Prioriza:
+        # 1) Possui input de mensagem
+        # 2) É o painel do Antigravity IDE (`hostVariant=antigravity-ide`)
+        # 3) Está com foco ou visível
+        candidates.sort(
+            key=lambda c: (
+                1 if c.has_message_input else 0,
+                1 if c.is_vscode_ide else 0,
+                1 if c.has_focus else 0,
+                1 if c.visibility_state == "visible" else 0,
+            ),
+            reverse=True,
+        )
+        best = candidates[0]
+        if verbose:
+            dbg.info(
+                "CDP",
+                "Chat ativo selecionado via CDP",
+                title=best.title[:60],
+                is_vscode_ide=best.is_vscode_ide,
+                conv_id=best.conversation_id,
+                port=best.port,
+                focused=best.has_focus,
+                busy=best.is_agent_busy,
+            )
+        return best
+
+    def find_active_chat(self, verbose: bool = True) -> Optional[ChatTargetInfo]:
+        return asyncio.run(self.find_active_chat_Async(verbose=verbose))
+
+    @log_execution_time("CDP")
+    def send_message_to_active_chat(self, text: str) -> bool:
+        """Injeta o texto transcrito na caixa de mensagem do chat ativo e pressiona Enter."""
+        return asyncio.run(self._send_message_async(text))
+
+    async def _send_message_async(self, text: str) -> bool:
+        clean_text = text.strip()
+        if not clean_text:
+            dbg.warn("CDP", "Tentativa de enviar mensagem vazia ignorada")
+            return False
+
+        target = await self.find_active_chat_Async(verbose=True)
+        if not target:
+            dbg.error("CDP", "Não foi possível enviar mensagem: nenhum chat aberto localizado no CDP", exc_info=False)
+            return False
+
+        dbg.info(
+            "CDP",
+            f"Injetando mensagem no chat [{target.conversation_id}]",
+            text=clean_text,
+            port=target.port,
+            is_vscode_ide=target.is_vscode_ide,
+            ws_url=target.ws_url,
+        )
+
+        try:
+            async with websockets.connect(target.ws_url, open_timeout=3.0, close_timeout=1.5) as ws:
+                # Passo 1: Focar e limpar o campo de input do chat
+                js_focus_and_clear = """
+                (() => {
+                    const el = document.querySelector('[aria-label="Message input"][contenteditable="true"]')
+                        || document.querySelector('[role="combobox"][contenteditable="true"]')
+                        || document.querySelector('textarea[aria-label*="Message" i]')
+                        || document.querySelector('[contenteditable="true"]');
+                    if (!el) return { ok: false, reason: 'input_not_found' };
+
+                    el.scrollIntoView({ block: 'nearest' });
+                    el.focus();
+
+                    if (el.isContentEditable) {
+                        const sel = window.getSelection();
+                        const range = document.createRange();
+                        range.selectNodeContents(el);
+                        sel.removeAllRanges();
+                        sel.addRange(range);
+                        document.execCommand('delete', false, null);
+                    } else if ('value' in el) {
+                        el.value = '';
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    return {
+                        ok: true,
+                        tag: el.tagName,
+                        ariaLabel: el.getAttribute('aria-label'),
+                        isContentEditable: !!el.isContentEditable
+                    };
+                })()
+                """
+                focus_resp = await self._cdp_call(
+                    ws,
+                    target.target_id,
+                    "Runtime.evaluate",
+                    {"expression": js_focus_and_clear, "returnByValue": True},
+                )
+                focus_val = focus_resp.get("result", {}).get("result", {}).get("value", {}) or {}
+                dbg.debug("CDP:DOM", "Resultado do foco no campo de chat", **focus_val)
+                if not focus_val.get("ok"):
+                    dbg.error("CDP:DOM", "Campo de input do chat não encontrado no DOM!", exc_info=False, **focus_val)
+                    return False
+
+                await asyncio.sleep(0.05)
+
+                # Passo 2: Inserir texto usando Input.insertText nativo do CDP
+                await self._cdp_call(
+                    ws,
+                    target.target_id,
+                    "Input.insertText",
+                    {"text": clean_text},
+                )
+                dbg.debug("CDP:DOM", "Input.insertText executado com sucesso", chars=len(clean_text))
+
+                await asyncio.sleep(0.06)
+
+                # Passo 3: Pressionar Enter via Input.dispatchKeyEvent
+                await self._cdp_call(
+                    ws,
+                    target.target_id,
+                    "Input.dispatchKeyEvent",
+                    {
+                        "type": "rawKeyDown",
+                        "windowsVirtualKeyCode": 13,
+                        "nativeVirtualKeyCode": 13,
+                        "key": "Enter",
+                        "code": "Enter",
+                        "text": "\r",
+                        "unmodifiedText": "\r",
+                    },
+                )
+                await self._cdp_call(
+                    ws,
+                    target.target_id,
+                    "Input.dispatchKeyEvent",
+                    {
+                        "type": "keyUp",
+                        "windowsVirtualKeyCode": 13,
+                        "nativeVirtualKeyCode": 13,
+                        "key": "Enter",
+                        "code": "Enter",
+                    },
+                )
+
+                await asyncio.sleep(0.15)
+
+                # Passo 4: Verificar se o campo esvaziou; se ainda tiver texto, clica no botão de enviar
+                js_verify_submit = """
+                (() => {
+                    const el = document.querySelector('[aria-label="Message input"][contenteditable="true"]')
+                        || document.querySelector('[role="combobox"][contenteditable="true"]');
+                    const remainingText = el ? (el.textContent || '').trim() : '';
+                    let clickedFallbackBtn = false;
+
+                    if (remainingText.length > 0) {
+                        const sendBtn = document.querySelector(
+                            '[data-testid="input-send-button"], [data-testid="send-button"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[type="submit"]'
+                        );
+                        if (sendBtn && !sendBtn.disabled) {
+                            sendBtn.click();
+                            clickedFallbackBtn = true;
+                        } else if (el) {
+                            const ev = new KeyboardEvent('keydown', {
+                                key: 'Enter',
+                                code: 'Enter',
+                                keyCode: 13,
+                                which: 13,
+                                bubbles: true,
+                                cancelable: true
+                            });
+                            el.dispatchEvent(ev);
+                        }
+                    }
+
+                    const cancelBtn = document.querySelector('[data-testid="input-cancel-button"]');
+                    return {
+                        remainingChars: el ? (el.textContent || '').trim().length : 0,
+                        clickedFallbackBtn,
+                        agentStartedWorking: !!cancelBtn
+                    };
+                })()
+                """
+                verify_resp = await self._cdp_call(
+                    ws,
+                    target.target_id,
+                    "Runtime.evaluate",
+                    {"expression": js_verify_submit, "returnByValue": True},
+                )
+                verify_val = verify_resp.get("result", {}).get("result", {}).get("value", {}) or {}
+                dbg.info("CDP:DOM", "Confirmação pós-envio da mensagem no chat", **verify_val)
+                return True
+
+        except Exception as exc:
+            dbg.error("CDP", f"Exceção ao injetar/enviar mensagem via CDP: {exc}")
+            return False

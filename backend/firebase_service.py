@@ -1,0 +1,212 @@
+"""
+backend/firebase_service.py - Ponte em Tempo Real via Google Cloud Firestore REST API.
+
+Segue exatamente o padrão arquitetural do WakeOnCasa (zero dependências externas,
+usando `urllib.request` nativo do Python para funcionar em < 50ms tanto na Vercel
+Serverless quanto no container Docker do CasaOS e no Serviço Local do Windows).
+
+Coleções utilizadas no projeto Firestore (`testproject-49566`):
+- `agyvoice_state/pc_main`: Estado ao vivo do PC Windows + Antigravity IDE + Histórico recente do chat.
+- `agyvoice_commands/{cmd_id}`: Fila de comandos remotos enviados pela GUI Web (Vercel ou CasaOS)
+  para o Serviço Local executar no PC (`send_prompt`, `read_latest_pc`, `confirm_read_yes`,
+  `confirm_read_no`, `stop_speaking_pc`, `toggle_pc_mic`, `toggle_auto_read_pc`).
+"""
+
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+import uuid
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("agyvoice.firebase")
+
+PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "testproject-49566")
+FIRESTORE_BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT_ID}/databases/(default)/documents"
+
+# Se o último heartbeat do PC tiver mais de 14 segundos, consideramos o serviço do PC offline
+PC_ONLINE_TTL_SEC = 14.0
+
+
+def is_firebase_enabled() -> bool:
+    return bool(PROJECT_ID)
+
+
+def _to_firestore_val(val: Any) -> Dict[str, Any]:
+    """Converte um valor Python nativo para o formato tipado da REST API do Firestore."""
+    if val is None:
+        return {"nullValue": None}
+    if isinstance(val, bool):
+        return {"booleanValue": val}
+    if isinstance(val, int):
+        return {"integerValue": str(val)}
+    if isinstance(val, float):
+        return {"doubleValue": val}
+    if isinstance(val, str):
+        return {"stringValue": val}
+    if isinstance(val, dict):
+        return {"mapValue": {"fields": {str(k): _to_firestore_val(v) for k, v in val.items()}}}
+    if isinstance(val, list):
+        return {"arrayValue": {"values": [_to_firestore_val(x) for x in val]}}
+    return {"stringValue": str(val)}
+
+
+def _from_firestore_val(v: Dict[str, Any]) -> Any:
+    """Converte um campo tipado da REST API do Firestore de volta para Python nativo."""
+    if "stringValue" in v:
+        return v["stringValue"]
+    if "booleanValue" in v:
+        return bool(v["booleanValue"])
+    if "integerValue" in v:
+        return int(v["integerValue"])
+    if "doubleValue" in v:
+        return float(v["doubleValue"])
+    if "nullValue" in v:
+        return None
+    if "mapValue" in v:
+        fields = v["mapValue"].get("fields", {})
+        return {k: _from_firestore_val(fv) for k, fv in fields.items()}
+    if "arrayValue" in v:
+        vals = v["arrayValue"].get("values", [])
+        return [_from_firestore_val(iv) for iv in vals]
+    return None
+
+
+def _firestore_request(method: str, path: str, data: Optional[Dict[str, Any]] = None, timeout: float = 5.0) -> Any:
+    url = f"{FIRESTORE_BASE}/{path.lstrip('/')}"
+    body = None
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        if e.code == 404 and method == "GET":
+            return None
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", errors="ignore")[:240]
+        except Exception:
+            pass
+        logger.warning(f"Firestore HTTP {e.code} em {method} {path}: {err_body}")
+        return None
+    except Exception as e:
+        logger.warning(f"Erro na requisição Firestore ({method} {path}): {e}")
+        return None
+
+
+def publish_pc_state(state_payload: Dict[str, Any]) -> bool:
+    """
+    Chamado pelo Serviço Local do PC (`service/remote_sync.py`) para publicar o estado
+    do computador, da IDE Antigravity e as mensagens recentes da conversa ativa.
+    """
+    payload_copy = dict(state_payload)
+    payload_copy["last_heartbeat"] = time.time()
+    fields = {str(k): _to_firestore_val(v) for k, v in payload_copy.items()}
+    res = _firestore_request("PATCH", "agyvoice_state/pc_main", {"fields": fields}, timeout=4.5)
+    return res is not None
+
+
+def fetch_pc_state() -> Dict[str, Any]:
+    """
+    Lê o estado atual do PC e da IDE Antigravity a partir do Firestore (`agyvoice_state/pc_main`).
+    Calcula automaticamente se o PC está online com base na idade do `last_heartbeat`.
+    """
+    doc = _firestore_request("GET", "agyvoice_state/pc_main", timeout=4.5)
+    if not doc or "fields" not in doc:
+        return {
+            "pc_online": False,
+            "ide_connected": False,
+            "active_project": "",
+            "conversation_id": "",
+            "assistant_state": "OFFLINE",
+            "agent_busy": False,
+            "mic_muted": False,
+            "auto_read_pc": False,
+            "hostname": "Desconhecido",
+            "local_ip": "",
+            "last_heartbeat": 0,
+            "seconds_since_heartbeat": None,
+            "recent_messages": [],
+        }
+
+    parsed = {k: _from_firestore_val(v) for k, v in doc["fields"].items()}
+    last_hb = float(parsed.get("last_heartbeat") or 0.0)
+    age = max(0.0, time.time() - last_hb) if last_hb > 0 else 999999.0
+    is_online = age <= PC_ONLINE_TTL_SEC and bool(parsed.get("pc_online", True))
+
+    parsed["pc_online"] = is_online
+    parsed["seconds_since_heartbeat"] = round(age, 1) if last_hb > 0 else None
+    if not is_online:
+        parsed["assistant_state"] = "OFFLINE"
+        parsed["ide_connected"] = False
+    return parsed
+
+
+def push_remote_command(
+    action: str,
+    text: str = "",
+    source: str = "web_gui",
+    extra: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Enfileira um comando remoto no Firestore (`agyvoice_commands/{cmd_id}`) para que
+    o Serviço Local do Windows execute imediatamente.
+    """
+    cmd_id = f"cmd_{ int(time.time() * 1000) }_{uuid.uuid4().hex[:6]}"
+    payload: Dict[str, Any] = {
+        "id": cmd_id,
+        "action": action,
+        "text": text,
+        "source": source,
+        "status": "pending",
+        "created_at": int(time.time()),
+    }
+    if extra:
+        payload.update(extra)
+
+    doc_fields = {k: _to_firestore_val(v) for k, v in payload.items()}
+    res = _firestore_request("PATCH", f"agyvoice_commands/{cmd_id}", {"fields": doc_fields}, timeout=5.0)
+    if res:
+        return payload
+    return None
+
+
+def poll_pending_commands(max_age_sec: int = 90) -> List[Dict[str, Any]]:
+    """
+    Chamado pelo Serviço Local do PC para buscar comandos pendentes em `agyvoice_commands`.
+    """
+    res = _firestore_request("GET", "agyvoice_commands", timeout=4.5)
+    if not res or "documents" not in res:
+        return []
+
+    now = int(time.time())
+    pending: List[Dict[str, Any]] = []
+    for doc in res["documents"]:
+        doc_name = doc.get("name", "").split("/")[-1]
+        fields = doc.get("fields", {})
+        cmd = {k: _from_firestore_val(v) for k, v in fields.items()}
+        cmd["_doc_id"] = doc_name
+
+        created_at = int(cmd.get("created_at") or 0)
+        status = cmd.get("status", "pending")
+        if status == "pending" and (now - created_at) <= max_age_sec:
+            pending.append(cmd)
+        elif (now - created_at) > max_age_sec:
+            # Limpa comandos antigos expirados automaticamente
+            delete_command(doc_name)
+
+    pending.sort(key=lambda x: int(x.get("created_at") or 0))
+    return pending
+
+
+def delete_command(doc_id: str) -> None:
+    """Remove um comando já processado da coleção `agyvoice_commands`."""
+    _firestore_request("DELETE", f"agyvoice_commands/{doc_id}", timeout=4.0)

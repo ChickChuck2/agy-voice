@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv/
+
+# IDEs e Editores
+.vscode/
+.idea/
+*.swp
+
+# Logs, Traces e PIDs de Runtime
+logs/
+*.log
+*.jsonl
+*.pid
+*.tmp
+.DS_Store
+
+# Dados locais de runtime (CasaOS volume)
+data/
+
+# Node / Vercel
+node_modules/
+dist/
+build/
+.vercel/
