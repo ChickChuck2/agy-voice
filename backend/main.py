@@ -11,6 +11,8 @@ import hashlib
 import json
 import logging
 import os
+import re
+import socket
 import urllib.request
 from typing import Any, Dict, List, Optional, Set
 
@@ -26,6 +28,46 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("agyvoice.backend")
 
 IS_VERCEL = bool(os.getenv("VERCEL"))
+DEFAULT_PC_MAC = "d8:5e:d3:f5:75:13"
+
+
+def send_wake_and_start_signals(mac_str: str = DEFAULT_PC_MAC, ip_str: str = "255.255.255.255") -> Dict[str, Any]:
+    """
+    Envia pacotes de despertar (Wake-on-LAN Magic Packet) e inicialização do AGY-Voice (WOC_START_AGY)
+    pela rede local via broadcast UDP:
+    1. Wake-on-LAN nas portas 9 e 7 para ligar a placa-mãe do PC caso esteja desligado.
+    2. Pacote UDP 'WOC_START_AGY' na porta 8090 para o agente WakeOnCasa (pc_agent.pyw) caso o PC já esteja ligado, mas o serviço agy-voice fechado.
+    """
+    cleaned = re.sub(r"[^a-fA-F0-9]", "", mac_str or DEFAULT_PC_MAC)
+    if len(cleaned) != 12:
+        cleaned = "d85ed3f57513"
+    mac_bytes = bytes.fromhex(cleaned)
+    magic_packet = b"\xff" * 6 + mac_bytes * 16
+    start_packet = b"WOC_START_AGY"
+
+    broadcast_targets = ["255.255.255.255"]
+    if ip_str and not ip_str.startswith("127.") and ip_str != "255.255.255.255":
+        broadcast_targets.append(ip_str)
+
+    deliveries = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for target in broadcast_targets:
+            for p in (9, 7):
+                try:
+                    s.sendto(magic_packet, (target, p))
+                    deliveries.append(f"WOL {target}:{p}")
+                except Exception as e:
+                    logger.debug(f"Falha ao enviar WOL para {target}:{p}: {e}")
+            for p in (8090, 9):
+                try:
+                    s.sendto(start_packet, (target, p))
+                    deliveries.append(f"START {target}:{p}")
+                except Exception as e:
+                    logger.debug(f"Falha ao enviar START para {target}:{p}: {e}")
+
+    logger.info(f"Sinais de Wake & Start enviados para MAC {cleaned}: {deliveries}")
+    return {"ok": True, "deliveries": deliveries, "mac": cleaned}
 
 # Cache em memória do último estado conhecido do PC (usado pelo SSE no CasaOS)
 pc_state_cache: Dict[str, Any] = {}
@@ -87,10 +129,12 @@ async def fetch_live_pc_state() -> Dict[str, Any]:
 
 
 async def background_state_sync_loop() -> None:
-    """Loop contínuo no CasaOS para atualizar os clientes SSE em tempo real."""
+    """Loop contínuo no CasaOS para atualizar os clientes SSE em tempo real e executar Wake-on-LAN."""
     last_signature = ""
+    loop_count = 0
     while True:
         try:
+            loop_count += 1
             state = await fetch_live_pc_state()
             sig_obj = {
                 "online": state.get("pc_online"),
@@ -106,6 +150,22 @@ async def background_state_sync_loop() -> None:
             if sig != last_signature:
                 last_signature = sig
                 await notify_sse_subscribers({"type": "state_update", "state": state})
+
+            # No CasaOS: escuta comandos remotos de wake/start vindos da Vercel via Firestore a cada ~3s
+            if loop_count % 2 == 0 and firebase_service.is_firebase_enabled():
+                try:
+                    pending = await asyncio.to_thread(firebase_service.poll_pending_commands, 90)
+                    for cmd in pending:
+                        act = cmd.get("action")
+                        if act in ("wake_pc", "wake_and_start_pc", "start_pc_service"):
+                            t_mac = cmd.get("mac") or DEFAULT_PC_MAC
+                            cfg_ip = storage.get_settings().get("target_pc_ip") or "255.255.255.255"
+                            send_wake_and_start_signals(t_mac, cfg_ip)
+                            doc_id = cmd.get("_doc_id")
+                            if doc_id:
+                                await asyncio.to_thread(firebase_service.delete_command, doc_id)
+                except Exception as ex:
+                    logger.debug(f"Erro ao verificar wake commands no CasaOS: {ex}")
         except asyncio.CancelledError:
             break
         except Exception as e:
@@ -271,7 +331,7 @@ async def send_chat_prompt(body: SendPromptSchema):
 
 @app.get("/api/projects")
 async def get_projects_catalog():
-    """
+    r"""
     Retorna o catálogo completo de repositórios em B:\Repos agrupados por categoria
     e com histórico de conversas do Antigravity IDE (com cache em memória).
     """
@@ -304,6 +364,32 @@ async def trigger_remote_action(body: RemoteActionSchema):
     cfg = storage.get_settings()
     lan_ip = cfg.get("target_pc_ip") or pc_state_cache.get("local_ip") or ""
     lan_port = int(cfg.get("target_pc_port") or 8092)
+
+    # Ações especiais de ligar o PC ou iniciar o serviço AGY-Voice à distância
+    if body.action in ("wake_pc", "wake_and_start_pc", "start_pc_service"):
+        if not IS_VERCEL:
+            res = send_wake_and_start_signals(DEFAULT_PC_MAC, lan_ip or "255.255.255.255")
+            return {
+                "ok": True,
+                "delivery": "lan_broadcast",
+                "message": "Sinal Wake-on-LAN e de Inicialização enviado via CasaOS na rede local!",
+                "result": res,
+            }
+        elif firebase_service.is_firebase_enabled():
+            cmd_doc = await asyncio.to_thread(
+                firebase_service.push_remote_command,
+                action=body.action,
+                text="Ligar PC / Iniciar Serviço",
+                source="web_action",
+                extra={"mac": DEFAULT_PC_MAC, "target_ip": lan_ip},
+            )
+            return {
+                "ok": True,
+                "delivery": "cloud_firestore",
+                "message": "Comando Wake-on-LAN enviado ao servidor CasaOS! O PC e o serviço ligarão em instantes.",
+                "command": cmd_doc,
+            }
+
     payload_dict = {
         "action": body.action,
         "text": body.text or "",

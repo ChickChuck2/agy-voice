@@ -125,19 +125,63 @@ function escapeHtml(str) {
 }
 
 function formatMarkdownSimple(rawText) {
+    if (!rawText) return "";
+
+    // Se a biblioteca Marked estiver carregada, utiliza o parser completo GFM
+    if (typeof window !== "undefined" && window.marked && typeof window.marked.parse === "function") {
+        try {
+            return window.marked.parse(rawText, {
+                gfm: true,
+                breaks: true
+            });
+        } catch (e) {
+            console.warn("Falha no marked parser, usando fallback:", e);
+        }
+    }
+
+    // Fallback nativo avançado para markdown .md (####, listas, negrito, etc.)
     let html = escapeHtml(rawText || "");
+
     // Blocos de código ```...```
     html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
         return `<pre><code>${code.trim()}</code></pre>`;
     });
+
     // Código inline `...`
     html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
-    // Negrito **...**
+
+    // Cabeçalhos Markdown (#, ##, ###, ####, #####)
+    html = html.replace(/^##### (.*$)/gim, '<h5 class="md-h5">$1</h5>');
+    html = html.replace(/^#### (.*$)/gim, '<h4 class="md-h4">$1</h4>');
+    html = html.replace(/^### (.*$)/gim, '<h3 class="md-h3">$1</h3>');
+    html = html.replace(/^## (.*$)/gim, '<h2 class="md-h2">$1</h2>');
+    html = html.replace(/^# (.*$)/gim, '<h1 class="md-h1">$1</h1>');
+
+    // Linhas horizontais (--- ou ***)
+    html = html.replace(/^(?:---|\*\*\*|___)\s*$/gim, '<hr class="md-hr">');
+
+    // Negrito **...** e Itálico *...* ou _..._
     html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+
+    // Checkboxes de tarefas [ ] e [x]
+    html = html.replace(/\[ \]\s+(.*)/gi, '<div class="md-task-item"><i class="fa-regular fa-square"></i> <span>$1</span></div>');
+    html = html.replace(/\[x\]\s+(.*)/gi, '<div class="md-task-item done"><i class="fa-solid fa-square-check" style="color:var(--cyan-primary)"></i> <span>$1</span></div>');
+
+    // Listas com marcadores (- ou *)
+    html = html.replace(/^[\*\-]\s+(.*$)/gim, '<li class="md-bullet">$1</li>');
+
     // Links markdown [label](url)
     html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener" style="color: var(--cyan-primary)">$1</a>');
-    // Quebras de parágrafo
-    const paragraphs = html.split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g, "<br>")}</p>`);
+
+    // Quebras de parágrafo preservando blocos
+    const paragraphs = html.split(/\n{2,}/).map(p => {
+        if (p.startsWith("<h") || p.startsWith("<pre") || p.startsWith("<hr") || p.startsWith("<div") || p.startsWith("<li")) {
+            return p;
+        }
+        return `<p>${p.replace(/\n/g, "<br>")}</p>`;
+    });
+
     return paragraphs.join("");
 }
 
@@ -387,6 +431,16 @@ async function newChatInRepo(repoPath, projId) {
     await triggerRemoteAction("new_chat_in_project", repoPath, { project_id: projId, project_path: repoPath });
 }
 
+async function wakeAndStartPC() {
+    showToast("Enviando sinal Wake-on-LAN para o CasaOS...", "fa-bolt");
+    try {
+        await triggerRemoteAction("wake_and_start_pc");
+        showToast("Sinal enviado! O PC e o AGY-Voice ligarão em instantes.", "fa-circle-check");
+    } catch (err) {
+        showToast("Falha ao enviar sinal WOL: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
 /* ==========================================================================
    Renderização de Estado e Mensagens
    ========================================================================== */
@@ -412,11 +466,13 @@ function updateUIWithState(state, settings = null) {
     const pillPc = document.getElementById("pill-pc-status");
     const lblPc = document.getElementById("label-pc-status");
     const wakeBtn = document.getElementById("btn-wakeoncasa");
+    const directWolBtn = document.getElementById("btn-direct-wol");
     const launchIdeBtn = document.getElementById("btn-launch-ide");
     if (pcOnline) {
         pillPc.className = "telemetry-pill online";
         lblPc.textContent = `PC Online (${currentState.hostname || "Windows"})`;
-        wakeBtn.classList.add("hidden");
+        if (wakeBtn) wakeBtn.classList.add("hidden");
+        if (directWolBtn) directWolBtn.classList.add("hidden");
         if (launchIdeBtn) {
             if (ideConnected) launchIdeBtn.classList.add("hidden");
             else launchIdeBtn.classList.remove("hidden");
@@ -424,7 +480,8 @@ function updateUIWithState(state, settings = null) {
     } else {
         pillPc.className = "telemetry-pill offline";
         lblPc.textContent = "PC Offline";
-        wakeBtn.classList.remove("hidden");
+        if (wakeBtn) wakeBtn.classList.remove("hidden");
+        if (directWolBtn) directWolBtn.classList.remove("hidden");
         if (launchIdeBtn) launchIdeBtn.classList.add("hidden");
     }
 
