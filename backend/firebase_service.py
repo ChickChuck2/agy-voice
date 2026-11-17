@@ -12,6 +12,7 @@ Coleções utilizadas no projeto Firestore (`testproject-49566`):
   `confirm_read_no`, `stop_speaking_pc`, `toggle_pc_mic`, `toggle_auto_read_pc`).
 """
 
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -86,7 +87,12 @@ def _firestore_request(method: str, path: str, data: Optional[Dict[str, Any]] = 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
+            parsed_json = json.loads(raw) if raw else {}
+            if isinstance(parsed_json, dict):
+                server_date = resp.headers.get("Date")
+                if server_date:
+                    parsed_json["_server_date"] = server_date
+            return parsed_json
     except urllib.error.HTTPError as e:
         if e.code == 404 and method == "GET":
             return None
@@ -114,10 +120,32 @@ def publish_pc_state(state_payload: Dict[str, Any]) -> bool:
     return res is not None
 
 
+def _parse_firestore_iso(iso_str: str) -> Optional[float]:
+    """Converte o `updateTime` / `createTime` atômico do Google Firestore para epoch."""
+    if not iso_str:
+        return None
+    try:
+        clean = iso_str.replace("Z", "+00:00")
+        return datetime.fromisoformat(clean).timestamp()
+    except Exception:
+        return None
+
+
+def _parse_http_date(date_str: str) -> Optional[float]:
+    if not date_str:
+        return None
+    try:
+        from email.utils import parsedate_to_datetime
+        return parsedate_to_datetime(date_str).timestamp()
+    except Exception:
+        return None
+
+
 def fetch_pc_state() -> Dict[str, Any]:
     """
     Lê o estado atual do PC e da IDE Antigravity a partir do Firestore (`agyvoice_state/pc_main`).
-    Calcula automaticamente se o PC está online com base na idade do `last_heartbeat`.
+    Usa o `updateTime` atômico do próprio servidor Google Firestore comparado ao header `Date`
+    do Google (zero problemas de fuso horário ou relógio atrasado entre PC Windows e Vercel!).
     """
     doc = _firestore_request("GET", "agyvoice_state/pc_main", timeout=4.5)
     if not doc or "fields" not in doc:
@@ -138,12 +166,21 @@ def fetch_pc_state() -> Dict[str, Any]:
         }
 
     parsed = {k: _from_firestore_val(v) for k, v in doc["fields"].items()}
-    last_hb = float(parsed.get("last_heartbeat") or 0.0)
-    age = max(0.0, time.time() - last_hb) if last_hb > 0 else 999999.0
+
+    # Usa o relógio atômico do Google Firestore (updateTime vs Date header) para eliminar 100% clock skew
+    doc_update_ts = _parse_firestore_iso(doc.get("updateTime", ""))
+    google_now_ts = _parse_http_date(doc.get("_server_date", "")) or time.time()
+
+    if doc_update_ts is not None:
+        age = max(0.0, google_now_ts - doc_update_ts)
+    else:
+        last_hb = float(parsed.get("last_heartbeat") or 0.0)
+        age = max(0.0, abs(time.time() - last_hb)) if last_hb > 0 else 999999.0
+
     is_online = age <= PC_ONLINE_TTL_SEC and bool(parsed.get("pc_online", True))
 
     parsed["pc_online"] = is_online
-    parsed["seconds_since_heartbeat"] = round(age, 1) if last_hb > 0 else None
+    parsed["seconds_since_heartbeat"] = round(age, 1)
     if not is_online:
         parsed["assistant_state"] = "OFFLINE"
         parsed["ide_connected"] = False
@@ -179,15 +216,16 @@ def push_remote_command(
     return None
 
 
-def poll_pending_commands(max_age_sec: int = 90) -> List[Dict[str, Any]]:
+def poll_pending_commands(max_age_sec: int = 180) -> List[Dict[str, Any]]:
     """
     Chamado pelo Serviço Local do PC para buscar comandos pendentes em `agyvoice_commands`.
+    Usa o `createTime` atômico do Firestore para não sofrer com diferença de relógio entre PC e Vercel.
     """
     res = _firestore_request("GET", "agyvoice_commands", timeout=4.5)
     if not res or "documents" not in res:
         return []
 
-    now = int(time.time())
+    google_now_ts = _parse_http_date(res.get("_server_date", "")) or time.time()
     pending: List[Dict[str, Any]] = []
     for doc in res["documents"]:
         doc_name = doc.get("name", "").split("/")[-1]
@@ -195,11 +233,12 @@ def poll_pending_commands(max_age_sec: int = 90) -> List[Dict[str, Any]]:
         cmd = {k: _from_firestore_val(v) for k, v in fields.items()}
         cmd["_doc_id"] = doc_name
 
-        created_at = int(cmd.get("created_at") or 0)
+        doc_create_ts = _parse_firestore_iso(doc.get("createTime", "")) or float(cmd.get("created_at") or 0)
+        age = max(0.0, google_now_ts - doc_create_ts) if doc_create_ts > 0 else 0.0
         status = cmd.get("status", "pending")
-        if status == "pending" and (now - created_at) <= max_age_sec:
+        if status == "pending" and age <= max_age_sec:
             pending.append(cmd)
-        elif (now - created_at) > max_age_sec:
+        elif age > max_age_sec:
             # Limpa comandos antigos expirados automaticamente
             delete_command(doc_name)
 
