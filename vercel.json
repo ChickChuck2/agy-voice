@@ -1,7 +1,3 @@
 {
-  "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
-    { "source": "/static/(.*)", "destination": "/static/$1" },
-    { "source": "/", "destination": "/static/index.html" }
-  ]
+  "$schema": "https://openapi.vercel.sh/vercel.json"
 }
