@@ -473,7 +473,7 @@ function updateUIWithState(state, settings = null) {
     const directWolBtn = document.getElementById("btn-direct-wol");
     const launchIdeBtn = document.getElementById("btn-launch-ide");
 
-    const serviceRunning = Boolean(currentState.pc_online || currentState.service_online);
+    const serviceRunning = Boolean(currentState.service_online);
 
     if (pcOnline) {
         pillPc.className = "telemetry-pill online";

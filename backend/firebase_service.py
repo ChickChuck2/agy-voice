@@ -27,9 +27,41 @@ logger = logging.getLogger("agyvoice.firebase")
 PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "testproject-49566")
 FIRESTORE_BASE = f"https://firestore.googleapis.com/v1/projects/{PROJECT_ID}/databases/(default)/documents"
 
-# Se o último heartbeat do PC tiver mais de 120 segundos, consideramos o serviço do PC offline
-# (com Heartbeat esparso a cada 45-60s e Delta-Push imediato quando há ação)
-PC_ONLINE_TTL_SEC = 120.0
+# Se o último heartbeat do serviço no PC tiver mais de 40 segundos, consideramos o serviço offline
+PC_ONLINE_TTL_SEC = 40.0
+
+_woc_status_cache: Dict[str, Any] = {"ts": 0.0, "pc_online": False, "hostname": ""}
+
+
+def check_pc_online_via_wakeoncasa() -> tuple[bool, str]:
+    """
+    Verifica se a máquina física (PC Quarto / 192.168.1.2) está online na rede local
+    consultando o status em tempo real publicado pelo WakeOnCasa no Firestore.
+    Possui cache em memória de 5 segundos para não consumir quota desnecessária.
+    """
+    now = time.time()
+    if now - float(_woc_status_cache["ts"]) < 5.0:
+        return bool(_woc_status_cache["pc_online"]), str(_woc_status_cache["hostname"])
+
+    try:
+        doc = _firestore_request("GET", "wakeoncasa_statuses/config", timeout=2.5)
+        if doc and "fields" in doc:
+            stat_str = doc["fields"].get("statuses_json", {}).get("stringValue", "{}")
+            statuses = json.loads(stat_str)
+            for dev_id, st in statuses.items():
+                if isinstance(st, dict) and st.get("online"):
+                    ip = st.get("resolved_ip", "")
+                    if ip == "192.168.1.2" or dev_id == "dev-af1f46e3":
+                        _woc_status_cache["ts"] = now
+                        _woc_status_cache["pc_online"] = True
+                        _woc_status_cache["hostname"] = "PC Quarto"
+                        return True, "PC Quarto"
+    except Exception:
+        pass
+
+    _woc_status_cache["ts"] = now
+    _woc_status_cache["pc_online"] = False
+    return False, ""
 
 
 def is_firebase_enabled() -> bool:
@@ -179,15 +211,58 @@ def fetch_pc_state() -> Dict[str, Any]:
         last_hb = float(parsed.get("last_heartbeat") or 0.0)
         age = max(0.0, abs(time.time() - last_hb)) if last_hb > 0 else 999999.0
 
-    is_online = age <= PC_ONLINE_TTL_SEC and bool(parsed.get("pc_online", True))
+    is_service_online = age <= PC_ONLINE_TTL_SEC and bool(parsed.get("service_online", True)) and bool(parsed.get("pc_online", True))
+    woc_pc_online, woc_hostname = check_pc_online_via_wakeoncasa()
+    is_pc_online = is_service_online or woc_pc_online
 
-    parsed["pc_online"] = is_online
-    parsed["service_online"] = is_online
+    parsed["pc_online"] = is_pc_online
+    parsed["service_online"] = is_service_online
     parsed["seconds_since_heartbeat"] = round(age, 1)
-    if not is_online:
+
+    if not is_service_online:
         parsed["assistant_state"] = "OFFLINE"
         parsed["ide_connected"] = False
+
+    if is_pc_online and parsed.get("hostname") in (None, "", "Desconhecido") and woc_hostname:
+        parsed["hostname"] = woc_hostname
+
     return parsed
+
+
+def push_wakeoncasa_request(
+    action: str,
+    mac: str = "D8:5E:D3:F5:75:13",
+    ip: str = "192.168.1.2",
+    device_name: str = "PC Quarto",
+) -> bool:
+    """
+    Envia uma requisição direta para a coleção `wakeoncasa_requests` do Firestore,
+    que é monitorada 24/7 pelo container WakeOnCasa no CasaOS.
+    """
+    url = f"{FIRESTORE_BASE}/wakeoncasa_requests"
+    payload = {
+        "fields": {
+            "action": {"stringValue": action},
+            "mac": {"stringValue": mac},
+            "ip": {"stringValue": ip},
+            "device_name": {"stringValue": device_name},
+            "status": {"stringValue": "pending"},
+            "timestamp": {"integerValue": str(int(time.time()))},
+            "source": {"stringValue": "AGY-Voice Cloud"},
+        }
+    }
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            return resp.status in (200, 201)
+    except Exception as e:
+        logger.warning(f"Erro ao enviar requisição para wakeoncasa_requests: {e}")
+        return False
 
 
 def push_remote_command(
@@ -220,7 +295,7 @@ def push_remote_command(
 
 
 def publish_projects_catalog(catalog_payload: Dict[str, Any]) -> bool:
-    """
+    r"""
     Publica o catálogo completo de B:\Repos + Conversas no documento `agyvoice_state/projects_catalog`.
     Chamado APENAS quando o hash do catálogo muda (economia de cota!).
     """
@@ -232,7 +307,7 @@ def publish_projects_catalog(catalog_payload: Dict[str, Any]) -> bool:
 
 
 def fetch_projects_catalog() -> Optional[Dict[str, Any]]:
-    """
+    r"""
     Lê o catálogo de B:\Repos e conversas armazenado no Firestore.
     """
     doc = _firestore_request("GET", "agyvoice_state/projects_catalog", timeout=5.0)

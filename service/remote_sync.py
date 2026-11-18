@@ -109,8 +109,10 @@ class RemoteSyncBridge:
         if firebase_service.is_firebase_enabled():
             try:
                 state = self.get_state_fn()
-                state["pc_online"] = False
+                state["pc_online"] = True  # O PC físico pode continuar ligado
+                state["service_online"] = False  # O serviço AGY-Voice encerrou
                 state["assistant_state"] = "OFFLINE"
+                state["ide_connected"] = False
                 firebase_service.publish_pc_state(state)
             except Exception:
                 pass

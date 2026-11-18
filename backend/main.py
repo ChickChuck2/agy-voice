@@ -381,12 +381,19 @@ async def trigger_remote_action(body: RemoteActionSchema):
                 action=body.action,
                 text="Ligar PC / Iniciar Serviço",
                 source="web_action",
-                extra={"mac": DEFAULT_PC_MAC, "target_ip": lan_ip},
+                extra={"mac": DEFAULT_PC_MAC, "target_ip": lan_ip or "192.168.1.2"},
+            )
+            # Notifica também o container WakeOnCasa na rede local caso ele esteja rodando no CasaOS
+            await asyncio.to_thread(
+                firebase_service.push_wakeoncasa_request,
+                action=body.action,
+                mac=DEFAULT_PC_MAC,
+                ip=lan_ip or "192.168.1.2",
             )
             return {
                 "ok": True,
                 "delivery": "cloud_firestore",
-                "message": "Comando Wake-on-LAN enviado ao servidor CasaOS! O PC e o serviço ligarão em instantes.",
+                "message": "Comando de inicialização enviado ao servidor CasaOS! O PC e o serviço ligarão em instantes.",
                 "command": cmd_doc,
             }
 
