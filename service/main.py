@@ -470,6 +470,11 @@ class AntigravityVoiceOrchestrator:
                 if self._drain_remote_prompts():
                     continue
 
+                # Se há prompt na fila aguardando o agente terminar a tarefa atual, aguarda sem abrir microfone
+                if not self._remote_prompt_queue.empty():
+                    time.sleep(0.4)
+                    continue
+
                 # 2. Verifica se chegou alguma resposta nova do agente na fila
                 try:
                     msg = self._incoming_messages.get_nowait()
