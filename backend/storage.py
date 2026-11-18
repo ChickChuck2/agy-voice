@@ -18,7 +18,7 @@ file_lock = Lock()
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "target_pc_ip": "",
     "target_pc_port": 8092,
-    "wakeoncasa_url": "https://wake-on-casa.vercel.app",
+    "wakeoncasa_url": "https://wakeoncasa.vercel.app",
     "browser_auto_tts": False,
     "quick_prompts": [
         {"id": "qp-status", "label": "Resumo do que fez", "prompt": "Me dê um resumo direto do que você acabou de fazer e se ficou alguma pendência."},

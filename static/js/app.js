@@ -919,7 +919,7 @@ function logoutApp() {
 function openSettingsModal() {
     document.getElementById("inp-target-ip").value = currentSettings.target_pc_ip || currentState?.local_ip || "";
     document.getElementById("inp-target-port").value = currentSettings.target_pc_port || 8092;
-    document.getElementById("inp-wakeoncasa-url").value = currentSettings.wakeoncasa_url || "https://wake-on-casa.vercel.app";
+    document.getElementById("inp-wakeoncasa-url").value = currentSettings.wakeoncasa_url || "https://wakeoncasa.vercel.app";
     document.getElementById("modal-settings")?.classList.remove("hidden");
 }
 

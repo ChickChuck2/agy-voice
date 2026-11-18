@@ -197,7 +197,7 @@ class RemoteSyncBridge:
 
             try:
                 # 1. Verifica comandos pendentes enviados pela Vercel (`agy-voice.vercel.app`) ou CasaOS
-                pending_cmds = firebase_service.poll_pending_commands(max_age_sec=90)
+                pending_cmds = firebase_service.poll_pending_commands(max_age_sec=600)
                 for cmd in pending_cmds:
                     doc_id = cmd.get("_doc_id") or cmd.get("id") or ""
                     if doc_id and doc_id in self._processed_cmd_ids:

@@ -154,7 +154,7 @@ async def background_state_sync_loop() -> None:
             # No CasaOS: escuta comandos remotos de wake/start vindos da Vercel via Firestore a cada ~3s
             if loop_count % 2 == 0 and firebase_service.is_firebase_enabled():
                 try:
-                    pending = await asyncio.to_thread(firebase_service.poll_pending_commands, 90)
+                    pending = await asyncio.to_thread(firebase_service.poll_pending_commands, 600)
                     for cmd in pending:
                         act = cmd.get("action")
                         if act in ("wake_pc", "wake_and_start_pc", "start_pc_service"):
