@@ -276,11 +276,11 @@ class AntigravityCDPBridge:
             return False
 
     @log_execution_time("CDP")
-    def send_message_to_active_chat(self, text: str) -> bool:
+    def send_message_to_active_chat(self, text: str, force: bool = False) -> bool:
         """Injeta o texto transcrito na caixa de mensagem do chat ativo e pressiona Enter."""
-        return asyncio.run(self._send_message_async(text))
+        return asyncio.run(self._send_message_async(text, force=force))
 
-    async def _send_message_async(self, text: str) -> bool:
+    async def _send_message_async(self, text: str, force: bool = False) -> bool:
         clean_text = text.strip()
         if not clean_text:
             dbg.warn("CDP", "Tentativa de enviar mensagem vazia ignorada")
@@ -293,7 +293,7 @@ class AntigravityCDPBridge:
 
         dbg.info(
             "CDP",
-            f"Injetando mensagem no chat [{target.conversation_id}]",
+            f"Injetando mensagem no chat [{target.conversation_id}] (force={force})",
             text=clean_text,
             port=target.port,
             is_vscode_ide=target.is_vscode_ide,
@@ -302,22 +302,23 @@ class AntigravityCDPBridge:
 
         try:
             async with websockets.connect(target.ws_url, open_timeout=3.0, close_timeout=1.5) as ws:
-                # Se o agente estiver executando uma tarefa ou ferramenta, aguarda liberar (até 60s)
-                start_wait = time.perf_counter()
-                check_busy_js = 'Boolean(document.querySelector("[data-testid=\\"input-cancel-button\\"], button[aria-label*=\\"Cancel\\" i]"))'
-                while time.perf_counter() - start_wait < 60.0:
-                    busy_resp = await self._cdp_call(
-                        ws,
-                        target.target_id,
-                        "Runtime.evaluate",
-                        {"expression": check_busy_js, "returnByValue": True},
-                        timeout=2.0,
-                    )
-                    is_busy = bool(busy_resp.get("result", {}).get("result", {}).get("value"))
-                    if not is_busy:
-                        break
-                    dbg.info("CDP", "Agente ocupado com tarefa ativa; aguardando liberar para enviar mensagem...", elapsed=round(time.perf_counter() - start_wait, 1))
-                    await asyncio.sleep(0.5)
+                # Se force=False e o agente estiver executando uma tarefa ou ferramenta, aguarda liberar (até 60s)
+                if not force:
+                    start_wait = time.perf_counter()
+                    check_busy_js = 'Boolean(document.querySelector("[data-testid=\\"input-cancel-button\\"], button[aria-label*=\\"Cancel\\" i]"))'
+                    while time.perf_counter() - start_wait < 60.0:
+                        busy_resp = await self._cdp_call(
+                            ws,
+                            target.target_id,
+                            "Runtime.evaluate",
+                            {"expression": check_busy_js, "returnByValue": True},
+                            timeout=2.0,
+                        )
+                        is_busy = bool(busy_resp.get("result", {}).get("result", {}).get("value"))
+                        if not is_busy:
+                            break
+                        dbg.info("CDP", "Agente ocupado com tarefa ativa; aguardando liberar para enviar mensagem...", elapsed=round(time.perf_counter() - start_wait, 1))
+                        await asyncio.sleep(0.5)
 
                 # Passo 1: Focar e limpar o campo de input do chat
                 js_focus_and_clear = """
@@ -450,7 +451,7 @@ class AntigravityCDPBridge:
                 verify_val = verify_resp.get("result", {}).get("result", {}).get("value", {}) or {}
                 dbg.info("CDP:DOM", "Confirmação pós-envio da mensagem no chat", **verify_val)
                 rem_chars = int(verify_val.get("remainingChars") or 0)
-                if rem_chars > 0:
+                if not force and rem_chars > 0:
                     dbg.warn("CDP", f"Texto permaneceu no input do chat ({rem_chars} chars não submetidos). Envio falhou!")
                     return False
                 return True

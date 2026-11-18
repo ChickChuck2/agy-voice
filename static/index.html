@@ -254,6 +254,24 @@
                 </div>
             </div>
 
+            <!-- Barra de Mensagens Enfileiradas (Aguardando Agente Liberar) -->
+            <div id="queued-prompts-bar" class="queued-prompts-bar hidden">
+                <div class="queue-info">
+                    <span class="queue-spinner"><i class="fa-solid fa-hourglass-half fa-spin"></i></span>
+                    <span id="queue-count-label" class="queue-badge">1 na fila</span>
+                    <span id="queue-preview-text" class="queue-preview">"teste..."</span>
+                </div>
+                <div class="queue-actions">
+                    <button type="button" id="btn-force-send" class="btn-force-send" onclick="forceSendQueuedPrompt()" title="Forçar envio imediato para o IDE mesmo com tarefa em andamento">
+                        <i class="fa-solid fa-bolt"></i>
+                        <span>Forçar Envio</span>
+                    </button>
+                    <button type="button" id="btn-cancel-queue" class="btn-cancel-queue" onclick="cancelQueuedPrompt()" title="Cancelar mensagem da fila">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+
             <!-- Barra Inferior de Envio de Prompt Remoto -->
             <form id="chat-composer-form" class="chat-composer">
                 <button type="button" id="btn-toggle-plan" class="btn-plan-toggle" onclick="togglePlanMode()" title="Ativar modo /plan (o Antigravity planeja antes de executar)">

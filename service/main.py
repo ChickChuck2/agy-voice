@@ -74,6 +74,8 @@ class AntigravityVoiceOrchestrator:
 
         self._incoming_messages: "queue.Queue[AgentChatMessage]" = queue.Queue()
         self._remote_prompt_queue: "queue.Queue[str]" = queue.Queue()
+        self._pending_prompts_lock = threading.Lock()
+        self._pending_prompts: List[Dict[str, Any]] = []
         self._ptt_triggered = threading.Event()
         self._running = threading.Event()
         self._last_sent_command_at = 0.0
@@ -123,6 +125,8 @@ class AntigravityVoiceOrchestrator:
         recent_msgs = self.watcher.get_recent_conversation_messages(limit=16)
         agent_busy = self.cdp.is_agent_busy() or (self.state == "WAITING_AGENT_RESPONSE")
         active_plan = self.workspace_mgr.get_active_plan_artifact(self._last_conv_id)
+        with self._pending_prompts_lock:
+            pending_prompts_copy = [dict(p) for p in self._pending_prompts]
 
         return {
             "pc_online": True,
@@ -140,6 +144,8 @@ class AntigravityVoiceOrchestrator:
             "auto_read_pc": self.auto_read_pc,
             "recent_messages": recent_msgs,
             "active_plan": active_plan,
+            "pending_prompts": pending_prompts_copy,
+            "pending_prompts_count": len(pending_prompts_copy),
         }
 
     def handle_remote_command(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
@@ -152,11 +158,36 @@ class AntigravityVoiceOrchestrator:
             if not text:
                 return {"executed": False, "reason": "empty_text"}
             dbg.info("CLOUD", f"Enfileirando prompt remoto ({source}) para injeção no Antigravity IDE", prompt=text)
-            self._remote_prompt_queue.put(text)
-            # Se estiver lendo algo no PC, interrompe para enviar o novo comando
+            p_obj = {
+                "id": f"p_{int(time.time()*1000)}",
+                "text": text,
+                "source": source,
+                "created_at": time.time(),
+            }
+            with self._pending_prompts_lock:
+                self._pending_prompts.append(p_obj)
+            # Se estiver lendo algo no PC, interrompe para dar atenção ao novo comando
             if self.audio.is_speaking:
                 self.audio.stop_speaking(reason="remote_send_prompt")
-            return {"executed": True, "action": action, "text": text}
+            self.remote_sync.trigger_immediate_push()
+            return {"executed": True, "action": action, "prompt_id": p_obj["id"], "text": text}
+
+        if action in ("force_send_prompt", "force_send"):
+            dbg.info("CLOUD", "Comando recebido: FORÇAR ENVIO IMEDIATO DO PROMPT DA FILA!")
+            ok = self._drain_remote_prompts(force=True)
+            self.remote_sync.trigger_immediate_push()
+            return {"executed": ok, "action": action}
+
+        if action == "cancel_queued_prompt":
+            p_id = str(cmd.get("prompt_id") or text or "").strip()
+            with self._pending_prompts_lock:
+                if p_id:
+                    self._pending_prompts = [p for p in self._pending_prompts if p.get("id") != p_id]
+                elif self._pending_prompts:
+                    self._pending_prompts.pop(0)
+            dbg.info("CLOUD", f"Comando na fila cancelado pelo usuário (prompt_id={p_id})")
+            self.remote_sync.trigger_immediate_push()
+            return {"executed": True, "action": action}
 
         if action == "read_latest_pc":
             def _read_bg() -> None:
@@ -381,12 +412,18 @@ class AntigravityVoiceOrchestrator:
             self.audio.play_sfx("skip", blocking=True)
             dbg.info("CHAT", f"Leitura da resposta (step #{msg.step_index}) ignorada a pedido do usuário")
 
-    def _inject_and_send_voice_command(self, command_text: str, from_remote: bool = False) -> None:
+    def _inject_and_send_voice_command(
+        self,
+        command_text: str,
+        from_remote: bool = False,
+        force: bool = False,
+        prompt_id: str = "",
+    ) -> bool:
         """Envia o comando (de voz local ou vindo da Web/Vercel/CasaOS) para o chat aberto da IDE via CDP."""
         clean_cmd = command_text.strip()
         if not clean_cmd:
             self.audio.play_sfx("skip", blocking=True)
-            return
+            return False
 
         if re.search(r"\b(ler|leia)\s+(a\s+)?([uú]ltima\s+)?(mensagem|resposta)\b", clean_cmd, re.IGNORECASE):
             dbg.info("CHAT", "Comando de voz: Ler última mensagem do chat ativo")
@@ -397,13 +434,13 @@ class AntigravityVoiceOrchestrator:
                 self.audio.speak(latest.text, clean_markdown=True)
             else:
                 self.audio.speak("Não encontrei nenhuma resposta anterior nesta conversa.", clean_markdown=False)
-            return
+            return True
 
-        origin_label = "REMOTO (Web/Vercel)" if from_remote else "VOZ LOCAL"
+        origin_label = "FORÇADO" if force else ("REMOTO (Web/Vercel)" if from_remote else "VOZ LOCAL")
         self._set_state("INJECTING_CDP", f"Enviando comando [{origin_label}] para o chat da IDE", command=clean_cmd)
         self.audio.play_sfx("command_accepted", blocking=True)
 
-        ok = self.cdp.send_message_to_active_chat(clean_cmd)
+        ok = self.cdp.send_message_to_active_chat(clean_cmd, force=force)
         if ok:
             self._last_sent_command_at = time.perf_counter()
             self.audio.play_sfx("message_sent", blocking=True)
@@ -412,38 +449,50 @@ class AntigravityVoiceOrchestrator:
                 f"Comando [{origin_label}] enviado ao chat! Aguardando resposta do Antigravity...",
                 command=clean_cmd,
             )
+            self.remote_sync.trigger_immediate_push()
+            return True
         else:
             self.audio.play_sfx("error", blocking=True)
             if from_remote:
                 dbg.warn("CHAT", f"Reenfileirando comando remoto [{clean_cmd}] pois a IDE não aceitou a injeção.")
-                self._remote_prompt_queue.put(clean_cmd)
+                with self._pending_prompts_lock:
+                    self._pending_prompts.insert(0, {
+                        "id": prompt_id or f"p_{int(time.time()*1000)}",
+                        "text": clean_cmd,
+                        "source": "retry",
+                        "created_at": time.time(),
+                    })
+                self.remote_sync.trigger_immediate_push()
             else:
                 self.audio.speak(
                     "Erro ao enviar mensagem para a IDE. Verifique se a janela do chat está aberta.",
                     clean_markdown=False,
                 )
             self._set_state("IDLE_LISTENING", "Envio pendente; aguardando liberação da IDE")
-
-    def _drain_remote_prompts(self) -> bool:
-        """Processa comandos da fila enviando-os quando o Antigravity IDE estiver livre."""
-        if self._remote_prompt_queue.empty():
             return False
 
-        # Se o agente estiver ocupado com tarefa ativa na IDE, aguarda a conclusão antes de injetar
-        if self.cdp.is_agent_busy():
-            dbg.debug("QUEUE", "Agente ocupado com tarefa ativa na IDE; mantendo comandos na fila...")
-            return False
+    def _drain_remote_prompts(self, force: bool = False) -> bool:
+        """Processa comandos da fila enviando-os quando o Antigravity IDE estiver livre (ou forçado pelo usuário)."""
+        prompt_obj = None
+        with self._pending_prompts_lock:
+            if not self._pending_prompts:
+                return False
 
-        processed_any = False
-        while not self._remote_prompt_queue.empty():
-            try:
-                remote_text = self._remote_prompt_queue.get_nowait()
-                self._inject_and_send_voice_command(remote_text, from_remote=True)
-                processed_any = True
-                break  # Envia um por vez para dar tempo de o agente iniciar a resposta
-            except queue.Empty:
-                break
-        return processed_any
+            # Se o agente estiver ocupado com tarefa ativa na IDE e NÃO for envio forçado, aguarda a conclusão
+            if not force and self.cdp.is_agent_busy():
+                dbg.debug("QUEUE", "Agente ocupado com tarefa ativa na IDE; mantendo comandos na fila...")
+                return False
+
+            prompt_obj = self._pending_prompts.pop(0)
+
+        if prompt_obj:
+            return self._inject_and_send_voice_command(
+                prompt_obj.get("text", ""),
+                from_remote=True,
+                force=force,
+                prompt_id=prompt_obj.get("id", ""),
+            )
+        return False
 
     def start_loop(self) -> None:
         """Inicia o loop principal de escuta contínua, monitoramento de respostas e sincronização em nuvem."""
@@ -471,7 +520,9 @@ class AntigravityVoiceOrchestrator:
                     continue
 
                 # Se há prompt na fila aguardando o agente terminar a tarefa atual, aguarda sem abrir microfone
-                if not self._remote_prompt_queue.empty():
+                with self._pending_prompts_lock:
+                    has_pending = bool(self._pending_prompts)
+                if has_pending:
                     time.sleep(0.4)
                     continue
 
@@ -500,7 +551,7 @@ class AntigravityVoiceOrchestrator:
                         while (
                             self._running.is_set()
                             and self._incoming_messages.empty()
-                            and self._remote_prompt_queue.empty()
+                            and not bool(self._pending_prompts)
                             and not self.mic_muted
                         ):
                             if self._ptt_triggered.is_set():

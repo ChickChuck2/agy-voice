@@ -441,6 +441,26 @@ async function wakeAndStartPC() {
     }
 }
 
+async function forceSendQueuedPrompt() {
+    showToast("Forçando envio imediato do comando...", "fa-bolt");
+    try {
+        await triggerRemoteAction("force_send_prompt");
+        setTimeout(refreshStatusNow, 400);
+    } catch (err) {
+        showToast("Falha ao forçar envio: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
+async function cancelQueuedPrompt() {
+    showToast("Cancelando comando da fila...", "fa-xmark");
+    try {
+        await triggerRemoteAction("cancel_queued_prompt");
+        setTimeout(refreshStatusNow, 400);
+    } catch (err) {
+        showToast("Falha ao cancelar: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
 /* ==========================================================================
    Renderização de Estado e Mensagens
    ========================================================================== */
@@ -523,6 +543,28 @@ function updateUIWithState(state, settings = null) {
 
     // 2.5 Atualiza banner do plano de implementação /plan (se houver)
     updatePlanBanner(currentState.active_plan);
+
+    // 2.8 Barra de Comandos Enfileirados (fila de espera e botão forçar envio)
+    const queueBar = document.getElementById("queued-prompts-bar");
+    const queueCountLabel = document.getElementById("queue-count-label");
+    const queuePreviewText = document.getElementById("queue-preview-text");
+    const pendingList = currentState.pending_prompts || [];
+
+    if (queueBar) {
+        if (pendingList.length > 0) {
+            queueBar.classList.remove("hidden");
+            const first = pendingList[0];
+            const textPreview = (first.text || "").length > 40 ? (first.text || "").slice(0, 40) + "..." : (first.text || "");
+            if (queueCountLabel) {
+                queueCountLabel.textContent = pendingList.length === 1 ? "1 na fila" : `${pendingList.length} na fila`;
+            }
+            if (queuePreviewText) {
+                queuePreviewText.textContent = `"${textPreview}"`;
+            }
+        } else {
+            queueBar.classList.add("hidden");
+        }
+    }
 
     // 3. Pill Modo de Conexão
     const lblSync = document.getElementById("label-sync-mode");
