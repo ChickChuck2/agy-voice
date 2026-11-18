@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=3.2">
 </head>
 <body>
     <!-- Background Neural Glows -->
@@ -289,9 +289,13 @@
                         <i class="fa-solid fa-microphone"></i>
                     </button>
                 </div>
-                <button type="submit" id="btn-send-prompt" class="btn-send-prompt">
+                <button type="submit" id="btn-send-prompt" class="btn-send-prompt" title="Enviar para o chat">
                     <span>Enviar</span>
                     <i class="fa-solid fa-paper-plane"></i>
+                </button>
+                <button type="button" id="btn-force-prompt" class="btn-force-prompt" onclick="sendPromptFromInput(true)" title="Forçar Envio Agora (injeta imediatamente sem aguardar término de tarefa)">
+                    <i class="fa-solid fa-bolt"></i>
+                    <span>Forçar</span>
                 </button>
             </form>
         </section>
@@ -378,7 +382,7 @@
     <div id="toast-container" class="toast-stack"></div>
 
     <!-- Markdown Parser Local para Planos e Mensagens (.md, ####, listas, negrito, etc.) -->
-    <script src="/static/js/marked.min.js"></script>
-    <script src="/static/js/app.js?v=2.5"></script>
+    <script src="/static/js/marked.min.js?v=3.2"></script>
+    <script src="/static/js/app.js?v=3.2"></script>
 </body>
 </html>

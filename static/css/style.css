@@ -1671,6 +1671,31 @@ html, body {
     border-color: rgba(239, 68, 68, 0.4);
 }
 
+.btn-force-prompt {
+    background: linear-gradient(135deg, #d97706, #b45309);
+    color: #fff;
+    border: none;
+    border-radius: 12px;
+    padding: 0 16px;
+    height: 48px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(217, 119, 6, 0.25);
+}
+
+.btn-force-prompt:hover {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    color: #000;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.4);
+}
+
 .hidden {
     display: none !important;
 }

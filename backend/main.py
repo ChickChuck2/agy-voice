@@ -216,6 +216,7 @@ class LoginSchema(BaseModel):
 class SendPromptSchema(BaseModel):
     text: str = Field(..., min_length=1, description="Comando de voz transcrito ou texto digitado para o Antigravity IDE")
     source: str = Field("web_gui", description="Origem: web_voice | web_text | quick_prompt")
+    force: Optional[bool] = Field(False, description="Forçar envio imediato ignorando se o agente está ocupado")
 
 
 class RemoteActionSchema(BaseModel):
@@ -297,6 +298,8 @@ async def send_chat_prompt(body: SendPromptSchema):
     lan_ip = cfg.get("target_pc_ip") or pc_state_cache.get("local_ip") or ""
     lan_port = int(cfg.get("target_pc_port") or 8092)
 
+    action_name = "force_send_prompt" if body.force else "send_prompt"
+
     # 1. Se estiver no CasaOS (mesma LAN), tenta entrega direta instantânea (< 10ms)
     if not IS_VERCEL and lan_ip:
         direct_res = await asyncio.to_thread(
@@ -304,13 +307,13 @@ async def send_chat_prompt(body: SendPromptSchema):
             lan_ip,
             lan_port,
             "/command",
-            {"action": "send_prompt", "text": clean_text, "source": body.source},
+            {"action": action_name, "text": clean_text, "source": body.source, "force": bool(body.force)},
         )
         if direct_res and direct_res.get("ok"):
             return {
                 "ok": True,
                 "delivery": "lan_direct",
-                "message": f"Comando injetado diretamente no Antigravity IDE ({lan_ip})!",
+                "message": f"Comando {'forçado' if body.force else 'enviado'} diretamente no Antigravity IDE ({lan_ip})!",
                 "result": direct_res,
             }
 
@@ -318,9 +321,10 @@ async def send_chat_prompt(body: SendPromptSchema):
     if firebase_service.is_firebase_enabled():
         cmd_doc = await asyncio.to_thread(
             firebase_service.push_remote_command,
-            action="send_prompt",
+            action=action_name,
             text=clean_text,
             source=body.source,
+            extra={"force": bool(body.force)} if body.force else None,
         )
         if not cmd_doc:
             raise HTTPException(status_code=502, detail="Falha ao enfileirar comando no Firebase Firestore.")

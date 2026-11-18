@@ -173,8 +173,11 @@ class AntigravityVoiceOrchestrator:
             return {"executed": True, "action": action, "prompt_id": p_obj["id"], "text": text}
 
         if action in ("force_send_prompt", "force_send"):
-            dbg.info("CLOUD", "Comando recebido: FORÇAR ENVIO IMEDIATO DO PROMPT DA FILA!")
-            ok = self._drain_remote_prompts(force=True)
+            dbg.info("CLOUD", "Comando recebido: FORÇAR ENVIO IMEDIATO DO PROMPT!")
+            if text:
+                ok = self._inject_and_send_voice_command(text, from_remote=True, force=True)
+            else:
+                ok = self._drain_remote_prompts(force=True)
             self.remote_sync.trigger_immediate_push()
             return {"executed": ok, "action": action}
 

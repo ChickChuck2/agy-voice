@@ -721,7 +721,7 @@ function renderChatMessages(messages) {
    Ações Remotas e Envio de Prompts para o Antigravity IDE
    ========================================================================== */
 
-async function sendPromptToIDE(text, source = "web_text") {
+async function sendPromptToIDE(text, source = "web_text", force = false) {
     let clean = String(text || "").trim();
     if (!clean) return;
 
@@ -730,13 +730,15 @@ async function sendPromptToIDE(text, source = "web_text") {
     }
 
     const btnSend = document.getElementById("btn-send-prompt");
+    const btnForce = document.getElementById("btn-force-prompt");
     const textarea = document.getElementById("prompt-textarea");
     if (btnSend) btnSend.disabled = true;
+    if (btnForce) btnForce.disabled = true;
 
     try {
         const resp = await apiFetch("/api/chat/send", {
             method: "POST",
-            body: JSON.stringify({ text: clean, source })
+            body: JSON.stringify({ text: clean, source, force: Boolean(force) })
         });
         const data = await resp.json();
         if (!resp.ok) {
@@ -747,16 +749,26 @@ async function sendPromptToIDE(text, source = "web_text") {
             textarea.style.height = "auto";
         }
         const via = data.delivery === "lan_direct" ? "LAN Direta (<10ms)" : "Nuvem Firestore";
-        if (currentState.agent_busy) {
+        if (force) {
+            showToast("Comando forçado para injeção imediata no Antigravity!", "fa-bolt");
+        } else if (currentState.agent_busy) {
             showToast("Comando enfileirado! O Antigravity está ocupado agora e receberá assim que terminar.", "fa-clock");
         } else {
             showToast(`Comando enviado ao Antigravity (${via})!`, "fa-paper-plane");
         }
-        setTimeout(refreshStatusNow, 650);
+        setTimeout(refreshStatusNow, 450);
     } catch (err) {
         showToast(err.message || "Erro ao enviar comando", "fa-triangle-exclamation");
     } finally {
         if (btnSend) btnSend.disabled = false;
+        if (btnForce) btnForce.disabled = false;
+    }
+}
+
+function sendPromptFromInput(force = false) {
+    const textarea = document.getElementById("prompt-textarea");
+    if (textarea && textarea.value.trim()) {
+        sendPromptToIDE(textarea.value, "web_text", force);
     }
 }
 
