@@ -237,6 +237,11 @@ class SettingsUpdateSchema(BaseModel):
     quick_prompts: Optional[List[Dict[str, str]]] = None
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
+
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
