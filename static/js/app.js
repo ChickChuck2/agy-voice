@@ -705,7 +705,11 @@ async function sendPromptToIDE(text, source = "web_text") {
             textarea.style.height = "auto";
         }
         const via = data.delivery === "lan_direct" ? "LAN Direta (<10ms)" : "Nuvem Firestore";
-        showToast(`Comando enviado ao Antigravity (${via})!`, "fa-paper-plane");
+        if (currentState.agent_busy) {
+            showToast("Comando enfileirado! O Antigravity está ocupado agora e receberá assim que terminar.", "fa-clock");
+        } else {
+            showToast(`Comando enviado ao Antigravity (${via})!`, "fa-paper-plane");
+        }
         setTimeout(refreshStatusNow, 650);
     } catch (err) {
         showToast(err.message || "Erro ao enviar comando", "fa-triangle-exclamation");

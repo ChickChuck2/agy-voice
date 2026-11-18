@@ -256,6 +256,25 @@ class AntigravityCDPBridge:
     def find_active_chat(self, verbose: bool = True) -> Optional[ChatTargetInfo]:
         return asyncio.run(self.find_active_chat_Async(verbose=verbose))
 
+    def is_agent_busy(self) -> bool:
+        """Verifica se o Antigravity IDE está executando uma tarefa ou gerando resposta (botão Cancelar presente)."""
+        try:
+            return asyncio.run(self._is_agent_busy_async())
+        except Exception:
+            return False
+
+    async def _is_agent_busy_async(self) -> bool:
+        target = self.get_active_chat_from_http_only()
+        if not target or not target.ws_url:
+            return False
+        try:
+            async with websockets.connect(target.ws_url, open_timeout=1.2, close_timeout=1.0) as ws:
+                js = 'Boolean(document.querySelector("[data-testid=\\"input-cancel-button\\"], button[aria-label*=\\"Cancel\\" i]"))'
+                resp = await self._cdp_call(ws, target.target_id, "Runtime.evaluate", {"expression": js, "returnByValue": True}, timeout=1.5)
+                return bool(resp.get("result", {}).get("result", {}).get("value"))
+        except Exception:
+            return False
+
     @log_execution_time("CDP")
     def send_message_to_active_chat(self, text: str) -> bool:
         """Injeta o texto transcrito na caixa de mensagem do chat ativo e pressiona Enter."""
@@ -283,6 +302,23 @@ class AntigravityCDPBridge:
 
         try:
             async with websockets.connect(target.ws_url, open_timeout=3.0, close_timeout=1.5) as ws:
+                # Se o agente estiver executando uma tarefa ou ferramenta, aguarda liberar (até 60s)
+                start_wait = time.perf_counter()
+                check_busy_js = 'Boolean(document.querySelector("[data-testid=\\"input-cancel-button\\"], button[aria-label*=\\"Cancel\\" i]"))'
+                while time.perf_counter() - start_wait < 60.0:
+                    busy_resp = await self._cdp_call(
+                        ws,
+                        target.target_id,
+                        "Runtime.evaluate",
+                        {"expression": check_busy_js, "returnByValue": True},
+                        timeout=2.0,
+                    )
+                    is_busy = bool(busy_resp.get("result", {}).get("result", {}).get("value"))
+                    if not is_busy:
+                        break
+                    dbg.info("CDP", "Agente ocupado com tarefa ativa; aguardando liberar para enviar mensagem...", elapsed=round(time.perf_counter() - start_wait, 1))
+                    await asyncio.sleep(0.5)
+
                 # Passo 1: Focar e limpar o campo de input do chat
                 js_focus_and_clear = """
                 (() => {
@@ -413,6 +449,10 @@ class AntigravityCDPBridge:
                 )
                 verify_val = verify_resp.get("result", {}).get("result", {}).get("value", {}) or {}
                 dbg.info("CDP:DOM", "Confirmação pós-envio da mensagem no chat", **verify_val)
+                rem_chars = int(verify_val.get("remainingChars") or 0)
+                if rem_chars > 0:
+                    dbg.warn("CDP", f"Texto permaneceu no input do chat ({rem_chars} chars não submetidos). Envio falhou!")
+                    return False
                 return True
 
         except Exception as exc:

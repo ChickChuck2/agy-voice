@@ -121,7 +121,7 @@ class AntigravityVoiceOrchestrator:
             self._last_conv_id = target.conversation_id
 
         recent_msgs = self.watcher.get_recent_conversation_messages(limit=16)
-        agent_busy = bool(target and target.is_agent_busy) or (self.state == "WAITING_AGENT_RESPONSE")
+        agent_busy = self.cdp.is_agent_busy() or (self.state == "WAITING_AGENT_RESPONSE")
         active_plan = self.workspace_mgr.get_active_plan_artifact(self._last_conv_id)
 
         return {
@@ -414,21 +414,33 @@ class AntigravityVoiceOrchestrator:
             )
         else:
             self.audio.play_sfx("error", blocking=True)
-            if not from_remote:
+            if from_remote:
+                dbg.warn("CHAT", f"Reenfileirando comando remoto [{clean_cmd}] pois a IDE não aceitou a injeção.")
+                self._remote_prompt_queue.put(clean_cmd)
+            else:
                 self.audio.speak(
                     "Erro ao enviar mensagem para a IDE. Verifique se a janela do chat está aberta.",
                     clean_markdown=False,
                 )
-            self._set_state("IDLE_LISTENING", "Falha no envio CDP; retornando à escuta")
+            self._set_state("IDLE_LISTENING", "Envio pendente; aguardando liberação da IDE")
 
     def _drain_remote_prompts(self) -> bool:
-        """Processa imediatamente qualquer comando enviado pela GUI Web (Vercel / CasaOS)."""
+        """Processa comandos da fila enviando-os quando o Antigravity IDE estiver livre."""
+        if self._remote_prompt_queue.empty():
+            return False
+
+        # Se o agente estiver ocupado com tarefa ativa na IDE, aguarda a conclusão antes de injetar
+        if self.cdp.is_agent_busy():
+            dbg.debug("QUEUE", "Agente ocupado com tarefa ativa na IDE; mantendo comandos na fila...")
+            return False
+
         processed_any = False
         while not self._remote_prompt_queue.empty():
             try:
                 remote_text = self._remote_prompt_queue.get_nowait()
                 self._inject_and_send_voice_command(remote_text, from_remote=True)
                 processed_any = True
+                break  # Envia um por vez para dar tempo de o agente iniciar a resposta
             except queue.Empty:
                 break
         return processed_any
