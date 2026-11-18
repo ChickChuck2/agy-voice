@@ -659,29 +659,31 @@ class AntigravityVoiceOrchestrator:
             dbg.info("INIT", "AGY-Voice finalizado com segurança.")
 
 
+SINGLE_INSTANCE_SOCKET: Optional[socket.socket] = None
+SINGLE_INSTANCE_PORT = 48092
+
+
 def ensure_single_instance() -> None:
-    """Garante que apenas uma instância do AGY-Voice rode por vez (evita eco/dupla escuta)."""
-    pid_file = ROOT_DIR / "logs" / "agy_voice.pid"
-    my_pid = os.getpid()
-    if pid_file.exists():
+    """Garante que apenas UMA instância do AGY-Voice rode por vez via Socket Lock OS-level (porta 48092)."""
+    global SINGLE_INSTANCE_SOCKET
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", SINGLE_INSTANCE_PORT))
+        s.listen(1)
+        SINGLE_INSTANCE_SOCKET = s
+    except OSError:
+        # Já existe uma instância rodando neste PC
         try:
-            old_pid = int(pid_file.read_text(encoding="utf-8").strip())
-            if old_pid != my_pid and old_pid > 0:
-                dbg.info("INIT", f"Encerrando instância anterior do AGY-Voice (PID={old_pid})...")
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(old_pid)],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=0x08000000,
-                    check=False,
-                )
-                time.sleep(0.4)
-        except Exception as exc:
-            dbg.trace("INIT", f"Aviso ao verificar PID anterior: {exc}")
+            dbg.info("INIT", f"Instância duplicada detectada (porta {SINGLE_INSTANCE_PORT} ocupada). Encerrando processo duplicado (PID={os.getpid()})...")
+        except Exception:
+            pass
+        sys.exit(0)
+
+    # Atualiza o arquivo de PID para diagnóstico
+    pid_file = ROOT_DIR / "logs" / "agy_voice.pid"
     try:
         pid_file.parent.mkdir(parents=True, exist_ok=True)
-        pid_file.write_text(str(my_pid), encoding="utf-8")
+        pid_file.write_text(str(os.getpid()), encoding="utf-8")
     except Exception:
         pass
 
