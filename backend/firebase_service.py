@@ -152,6 +152,7 @@ def fetch_pc_state() -> Dict[str, Any]:
     if not doc or "fields" not in doc:
         return {
             "pc_online": False,
+            "service_online": False,
             "ide_connected": False,
             "active_project": "",
             "conversation_id": "",
@@ -181,6 +182,7 @@ def fetch_pc_state() -> Dict[str, Any]:
     is_online = age <= PC_ONLINE_TTL_SEC and bool(parsed.get("pc_online", True))
 
     parsed["pc_online"] = is_online
+    parsed["service_online"] = is_online
     parsed["seconds_since_heartbeat"] = round(age, 1)
     if not is_online:
         parsed["assistant_state"] = "OFFLINE"

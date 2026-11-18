@@ -126,6 +126,7 @@ class AntigravityVoiceOrchestrator:
 
         return {
             "pc_online": True,
+            "service_online": True,
             "hostname": socket.gethostname(),
             "local_ip": get_local_lan_ip(),
             "ide_connected": ide_connected,

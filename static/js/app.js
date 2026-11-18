@@ -20,8 +20,8 @@ let isRemoteListening = false;
 //mapeamento amigável dos estados do serviço local no PC
 const STATE_LABELS = {
     OFFLINE: {
-        title: "PC Offline ou Serviço Parado",
-        desc: "Ligue o computador ou execute run_voice.bat no PC",
+        title: "AGY-Voice Parado no PC",
+        desc: "O serviço local está desligado. Clique no botão abaixo para iniciá-lo.",
         icon: "fa-power-off",
         cls: "state-offline"
     },
@@ -462,15 +462,22 @@ function updateUIWithState(state, settings = null) {
     const assistantState = pcOnline ? (currentState.assistant_state || "IDLE_LISTENING") : "OFFLINE";
     const agentBusy = Boolean(currentState.agent_busy);
 
-    // 1. Pill PC Status
+    // 1. Pill PC Status & Serviço AGY-Voice
     const pillPc = document.getElementById("pill-pc-status");
     const lblPc = document.getElementById("label-pc-status");
+    const pillService = document.getElementById("pill-service-status");
+    const lblService = document.getElementById("label-service-status");
+    const btnStartService = document.getElementById("btn-start-service");
+    const btnCardStart = document.getElementById("btn-card-start-service");
     const wakeBtn = document.getElementById("btn-wakeoncasa");
     const directWolBtn = document.getElementById("btn-direct-wol");
     const launchIdeBtn = document.getElementById("btn-launch-ide");
+
+    const serviceRunning = Boolean(currentState.pc_online || currentState.service_online);
+
     if (pcOnline) {
         pillPc.className = "telemetry-pill online";
-        lblPc.textContent = `PC Online (${currentState.hostname || "Windows"})`;
+        lblPc.textContent = `PC: Online (${currentState.hostname || "Windows"})`;
         if (wakeBtn) wakeBtn.classList.add("hidden");
         if (directWolBtn) directWolBtn.classList.add("hidden");
         if (launchIdeBtn) {
@@ -479,10 +486,27 @@ function updateUIWithState(state, settings = null) {
         }
     } else {
         pillPc.className = "telemetry-pill offline";
-        lblPc.textContent = "PC Offline";
+        lblPc.textContent = "PC: Offline";
         if (wakeBtn) wakeBtn.classList.remove("hidden");
         if (directWolBtn) directWolBtn.classList.remove("hidden");
         if (launchIdeBtn) launchIdeBtn.classList.add("hidden");
+    }
+
+    // Status explícito do serviço AGY-Voice (se está ON no PC ou OFF)
+    if (serviceRunning) {
+        if (pillService) {
+            pillService.className = "telemetry-pill online";
+            if (lblService) lblService.textContent = "AGY-Voice: ON";
+        }
+        if (btnStartService) btnStartService.classList.add("hidden");
+        if (btnCardStart) btnCardStart.classList.add("hidden");
+    } else {
+        if (pillService) {
+            pillService.className = "telemetry-pill offline";
+            if (lblService) lblService.textContent = "AGY-Voice: OFF";
+        }
+        if (btnStartService) btnStartService.classList.remove("hidden");
+        if (btnCardStart) btnCardStart.classList.remove("hidden");
     }
 
     // 2. Pill Projeto Ativo no IDE

@@ -37,10 +37,22 @@
 
         <div class="telemetry-strip">
             <!-- Status do PC Windows -->
-            <div id="pill-pc-status" class="telemetry-pill offline" title="Status do Computador onde roda o Antigravity IDE">
+            <div id="pill-pc-status" class="telemetry-pill offline" title="Status do Computador Windows">
                 <span class="status-dot"></span>
                 <span id="label-pc-status">PC Offline</span>
             </div>
+
+            <!-- Status do Serviço AGY-Voice no PC -->
+            <div id="pill-service-status" class="telemetry-pill offline" title="Status do Serviço Python AGY-Voice no PC">
+                <span class="status-dot"></span>
+                <span id="label-service-status">AGY-Voice: OFF</span>
+            </div>
+
+            <!-- Botão Iniciar AGY-Voice Remotamente (aparece se o serviço estiver parado) -->
+            <button id="btn-start-service" type="button" class="telemetry-pill action-launch hidden" onclick="triggerRemoteAction('wake_and_start_pc')" title="Enviar comando para iniciar o AGY-Voice no PC">
+                <i class="fa-solid fa-play"></i>
+                <span>Iniciar AGY-Voice</span>
+            </button>
 
             <!-- Botão Rápido WakeOnCasa / Ligar PC Remoto -->
             <button id="btn-direct-wol" type="button" class="telemetry-pill action-wake hidden" onclick="wakeAndStartPC()" title="Ligar o computador e iniciar AGY-Voice remotamente via CasaOS">
@@ -122,6 +134,11 @@
                         <span id="pc-state-desc">Inicie o serviço no PC ou ligue a máquina</span>
                     </div>
                 </div>
+
+                <!-- Botão destacado quando o AGY-Voice estiver parado -->
+                <button id="btn-card-start-service" type="button" class="btn-primary full-w hidden" onclick="triggerRemoteAction('wake_and_start_pc')" style="margin-top:10px; background:linear-gradient(135deg, #0284c7, #0369a1)">
+                    <i class="fa-solid fa-play"></i> Iniciar AGY-Voice no PC
+                </button>
 
                 <!-- Alerta Interativo quando o PC pergunta "Ler resposta?" -->
                 <div id="read-confirm-banner" class="read-confirm-box hidden">
@@ -343,6 +360,6 @@
 
     <!-- Markdown Parser para Planos e Mensagens (.md, ####, listas, negrito, etc.) -->
     <script src="https://cdn.jsdelivr.net/npm/marked@11.1.1/marked.min.js"></script>
-    <script src="/static/js/app.js?v=2.3"></script>
+    <script src="/static/js/app.js?v=2.4"></script>
 </body>
 </html>
