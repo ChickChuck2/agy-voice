@@ -181,6 +181,12 @@ class AntigravityVoiceOrchestrator:
             self.remote_sync.trigger_immediate_push()
             return {"executed": ok, "action": action}
 
+        if action in ("cancel_task", "cancel_agent_task", "stop_task"):
+            dbg.info("CLOUD", "Comando recebido: CANCELAR TAREFA ATIVA DO AGENTE (Ctrl+D)!")
+            ok = self.cdp.cancel_active_task()
+            self.remote_sync.trigger_immediate_push()
+            return {"executed": ok, "action": action}
+
         if action == "cancel_queued_prompt":
             p_id = str(cmd.get("prompt_id") or text or "").strip()
             with self._pending_prompts_lock:

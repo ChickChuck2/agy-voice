@@ -461,6 +461,16 @@ async function cancelQueuedPrompt() {
     }
 }
 
+async function cancelActiveTask() {
+    showToast("Interrompendo tarefa ativa no Antigravity...", "fa-hand");
+    try {
+        await triggerRemoteAction("cancel_agent_task");
+        setTimeout(refreshStatusNow, 400);
+    } catch (err) {
+        showToast("Falha ao interromper: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
 /* ==========================================================================
    Renderização de Estado e Mensagens
    ========================================================================== */
@@ -590,12 +600,17 @@ function updateUIWithState(state, settings = null) {
         confirmBox.classList.add("hidden");
     }
 
-    // 7. Badge Agente Executando
+    // 7. Badge Agente Executando e Botão Interromper
     const busyBadge = document.getElementById("agent-busy-badge");
-    if (pcOnline && (agentBusy || assistantState === "WAITING_AGENT_RESPONSE")) {
-        busyBadge.classList.remove("hidden");
-    } else {
-        busyBadge.classList.add("hidden");
+    const btnCancelTask = document.getElementById("btn-cancel-task");
+    const isBusy = pcOnline && (agentBusy || assistantState === "WAITING_AGENT_RESPONSE");
+    if (busyBadge) {
+        if (isBusy) busyBadge.classList.remove("hidden");
+        else busyBadge.classList.add("hidden");
+    }
+    if (btnCancelTask) {
+        if (isBusy) btnCancelTask.classList.remove("hidden");
+        else btnCancelTask.classList.add("hidden");
     }
 
     // 8. Estado dos Botões de Hardware

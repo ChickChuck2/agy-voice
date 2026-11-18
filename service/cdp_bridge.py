@@ -276,6 +276,36 @@ class AntigravityCDPBridge:
             return False
 
     @log_execution_time("CDP")
+    def cancel_active_task(self) -> bool:
+        """Clica no botão de cancelar tarefa ativa (data-testid='input-cancel-button') para interromper a execução do agente."""
+        return asyncio.run(self._cancel_task_async())
+
+    async def _cancel_task_async(self) -> bool:
+        target = await self.find_active_chat_Async(verbose=False)
+        if not target:
+            return False
+        try:
+            async with websockets.connect(target.ws_url, open_timeout=2.0, close_timeout=1.0) as ws:
+                cancel_js = """
+                (() => {
+                    const btn = document.querySelector('[data-testid="input-cancel-button"], button[aria-label*="Cancel" i]');
+                    if (btn) {
+                        btn.click();
+                        return { canceled: true };
+                    }
+                    return { canceled: false };
+                })()
+                """
+                resp = await self._cdp_call(ws, target.target_id, "Runtime.evaluate", {"expression": cancel_js, "returnByValue": True}, timeout=2.0)
+                canceled = bool(resp.get("result", {}).get("result", {}).get("value", {}).get("canceled"))
+                if canceled:
+                    dbg.info("CDP", "Botão de cancelar tarefa da IDE acionado com sucesso!")
+                return canceled
+        except Exception as e:
+            dbg.warn("CDP", f"Falha ao cancelar tarefa ativa via CDP: {e}")
+            return False
+
+    @log_execution_time("CDP")
     def send_message_to_active_chat(self, text: str, force: bool = False) -> bool:
         """Injeta o texto transcrito na caixa de mensagem do chat ativo e pressiona Enter."""
         return asyncio.run(self._send_message_async(text, force=force))
@@ -319,6 +349,29 @@ class AntigravityCDPBridge:
                             break
                         dbg.info("CDP", "Agente ocupado com tarefa ativa; aguardando liberar para enviar mensagem...", elapsed=round(time.perf_counter() - start_wait, 1))
                         await asyncio.sleep(0.5)
+                else:
+                    # Se force=True e o agente estiver executando uma tarefa ativa, interrompe para aceitar o novo comando imediatamente
+                    cancel_js = """
+                    (() => {
+                        const btn = document.querySelector('[data-testid="input-cancel-button"], button[aria-label*="Cancel" i]');
+                        if (btn) {
+                            btn.click();
+                            return { canceled: true };
+                        }
+                        return { canceled: false };
+                    })()
+                    """
+                    cancel_resp = await self._cdp_call(
+                        ws,
+                        target.target_id,
+                        "Runtime.evaluate",
+                        {"expression": cancel_js, "returnByValue": True},
+                        timeout=2.0,
+                    )
+                    was_canceled = bool(cancel_resp.get("result", {}).get("result", {}).get("value", {}).get("canceled"))
+                    if was_canceled:
+                        dbg.info("CDP", "Tarefa em andamento cancelada para forçar novo comando no chat!")
+                        await asyncio.sleep(0.4)
 
                 # Passo 1: Focar e limpar o campo de input do chat
                 js_focus_and_clear = """
