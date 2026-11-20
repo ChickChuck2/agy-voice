@@ -1080,6 +1080,13 @@ function closeSettingsModal() {
     document.getElementById("modal-settings")?.classList.add("hidden");
 }
 
+function scrollChatToBottom() {
+    const feed = document.getElementById("chat-messages-feed");
+    if (feed) {
+        feed.scrollTop = feed.scrollHeight;
+    }
+}
+
 function switchMobileTab(tabName) {
     document.body.classList.remove("mobile-tab-chat", "mobile-tab-controls");
     const btnChat = document.getElementById("tab-btn-chat");
