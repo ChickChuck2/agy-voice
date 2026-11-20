@@ -267,6 +267,20 @@ class AntigravityVoiceOrchestrator:
                 self.remote_sync.trigger_immediate_push()
             return {"executed": ok, "action": action, "project_id": project_id, "project_path": project_path}
 
+        if action in ("restart_service", "restart_agyvoice"):
+            dbg.info("CLOUD", "Comando recebido: REINICIAR SERVIÇO AGY-VOICE")
+            self.audio.play_sfx("ready", blocking=False)
+            def _do_restart():
+                time.sleep(1.0)
+                vbs = Path(r"B:\Repos\Pessoal\agy-voice\run_voice_startup.vbs")
+                if vbs.exists():
+                    subprocess.Popen(["wscript.exe", str(vbs)], shell=False)
+                else:
+                    subprocess.Popen([sys.executable, str(Path(r"B:\Repos\Pessoal\agy-voice\service\main.py"))], shell=False)
+                os._exit(0)
+            threading.Thread(target=_do_restart, daemon=True).start()
+            return {"executed": True, "action": action}
+
         return {"executed": False, "reason": f"unknown_action:{action}"}
 
     def _on_agent_message_received(self, msg: AgentChatMessage) -> None:
@@ -427,11 +441,13 @@ class AntigravityVoiceOrchestrator:
         from_remote: bool = False,
         force: bool = False,
         prompt_id: str = "",
+        retry_count: int = 0,
     ) -> bool:
         """Envia o comando (de voz local ou vindo da Web/Vercel/CasaOS) para o chat aberto da IDE via CDP."""
         clean_cmd = command_text.strip()
         if not clean_cmd:
-            self.audio.play_sfx("skip", blocking=True)
+            if retry_count == 0:
+                self.audio.play_sfx("skip", blocking=True)
             return False
 
         if re.search(r"\b(ler|leia)\s+(a\s+)?([uú]ltima\s+)?(mensagem|resposta)\b", clean_cmd, re.IGNORECASE):
@@ -447,7 +463,8 @@ class AntigravityVoiceOrchestrator:
 
         origin_label = "FORÇADO" if force else ("REMOTO (Web/Vercel)" if from_remote else "VOZ LOCAL")
         self._set_state("INJECTING_CDP", f"Enviando comando [{origin_label}] para o chat da IDE", command=clean_cmd)
-        self.audio.play_sfx("command_accepted", blocking=True)
+        if retry_count == 0:
+            self.audio.play_sfx("command_accepted", blocking=True)
 
         ok = self.cdp.send_message_to_active_chat(clean_cmd, force=force)
         if ok:
@@ -461,18 +478,24 @@ class AntigravityVoiceOrchestrator:
             self.remote_sync.trigger_immediate_push()
             return True
         else:
-            self.audio.play_sfx("error", blocking=True)
             if from_remote:
-                dbg.warn("CHAT", f"Reenfileirando comando remoto [{clean_cmd}] pois a IDE não aceitou a injeção.")
-                with self._pending_prompts_lock:
-                    self._pending_prompts.insert(0, {
-                        "id": prompt_id or f"p_{int(time.time()*1000)}",
-                        "text": clean_cmd,
-                        "source": "retry",
-                        "created_at": time.time(),
-                    })
+                if retry_count >= 2:
+                    dbg.warn("CHAT", f"Descartando comando remoto [{clean_cmd}] após 3 tentativas sem sucesso.")
+                    self.audio.play_sfx("error", blocking=True)
+                else:
+                    dbg.warn("CHAT", f"Reenfileirando comando remoto [{clean_cmd}] com backoff (tentativa {retry_count + 1}/3).")
+                    with self._pending_prompts_lock:
+                        self._pending_prompts.append({
+                            "id": prompt_id or f"p_{int(time.time()*1000)}",
+                            "text": clean_cmd,
+                            "source": "retry",
+                            "created_at": time.time(),
+                            "retry_count": retry_count + 1,
+                            "not_before": time.time() + 4.0,
+                        })
                 self.remote_sync.trigger_immediate_push()
             else:
+                self.audio.play_sfx("error", blocking=True)
                 self.audio.speak(
                     "Erro ao enviar mensagem para a IDE. Verifique se a janela do chat está aberta.",
                     clean_markdown=False,
@@ -483,8 +506,14 @@ class AntigravityVoiceOrchestrator:
     def _drain_remote_prompts(self, force: bool = False) -> bool:
         """Processa comandos da fila enviando-os quando o Antigravity IDE estiver livre (ou forçado pelo usuário)."""
         prompt_obj = None
+        now = time.time()
         with self._pending_prompts_lock:
             if not self._pending_prompts:
+                return False
+
+            first = self._pending_prompts[0]
+            # Se ainda estiver dentro do tempo de backoff e não for forçado, aguarda
+            if not force and first.get("not_before", 0) > now:
                 return False
 
             # Se o agente estiver ocupado com tarefa ativa na IDE e NÃO for envio forçado, aguarda a conclusão
@@ -500,6 +529,7 @@ class AntigravityVoiceOrchestrator:
                 from_remote=True,
                 force=force,
                 prompt_id=prompt_obj.get("id", ""),
+                retry_count=prompt_obj.get("retry_count", 0),
             )
         return False
 

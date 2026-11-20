@@ -471,6 +471,20 @@ async function cancelActiveTask() {
     }
 }
 
+async function restartAgyVoice() {
+    if (!confirm("Deseja reiniciar o serviço AGY-Voice no PC?")) {
+        return;
+    }
+    showToast("Enviando sinal para reiniciar AGY-Voice...", "fa-arrows-rotate");
+    try {
+        await triggerRemoteAction("restart_service");
+        showToast("Comando de reinicialização enviado! O serviço retornará em instantes.", "fa-check");
+        setTimeout(refreshStatusNow, 2500);
+    } catch (err) {
+        showToast("Erro ao reiniciar: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
 /* ==========================================================================
    Renderização de Estado e Mensagens
    ========================================================================== */

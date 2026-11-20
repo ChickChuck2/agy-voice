@@ -8,11 +8,14 @@ do VS Code — garantindo ZERO interferência, ZERO perda de foco e ZERO lag na 
 
 import asyncio
 import json
+import os
 import re
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import websockets
@@ -56,31 +59,56 @@ class AntigravityCDPBridge:
             for p in (self.base_port + offset, self.base_port - offset):
                 if 1 <= p <= 65535 and p not in ports:
                     ports.append(p)
+        for p in (9222, 9229):
+            if p not in ports:
+                ports.append(p)
         return ports
 
     def fetch_raw_targets(self, port: int, timeout: float = 0.4) -> List[Dict[str, Any]]:
-        url = f"http://127.0.0.1:{port}/json/list"
-        t0 = time.perf_counter()
+        for path in ("/json/list", "/json"):
+            url = f"http://127.0.0.1:{port}{path}"
+            t0 = time.perf_counter()
+            try:
+                req = urllib.request.Request(url, headers={"Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    targets = json.loads(raw)
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    dbg.trace(
+                        "CDP",
+                        f"Targets HTTP lidos da porta {port} ({path})",
+                        count=len(targets),
+                        elapsed_ms=round(dt_ms, 1),
+                    )
+                    return targets if isinstance(targets, list) else []
+            except Exception:
+                continue
+        return []
+
+    @staticmethod
+    def get_latest_brain_conversation_id() -> Optional[str]:
+        """Recupera o ID da conversa mais recentemente modificada no diretório brain do Antigravity."""
         try:
-            req = urllib.request.Request(url, headers={"Accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                targets = json.loads(raw)
-                dt_ms = (time.perf_counter() - t0) * 1000.0
-                dbg.trace(
-                    "CDP",
-                    f"Targets HTTP lidos da porta {port}",
-                    count=len(targets),
-                    elapsed_ms=round(dt_ms, 1),
-                )
-                return targets if isinstance(targets, list) else []
-        except Exception as exc:
-            dbg.trace("CDP", f"Porta {port} sem resposta CDP ({exc})")
-            return []
+            brain = Path.home() / ".gemini" / "antigravity" / "brain"
+            if not brain.exists():
+                return None
+            candidates: List[tuple[float, str]] = []
+            for p in brain.glob("*/.system_generated/logs/transcript.jsonl"):
+                try:
+                    candidates.append((p.stat().st_mtime, p.parent.parent.parent.name))
+                except Exception:
+                    pass
+            if candidates:
+                candidates.sort(key=lambda x: x[0], reverse=True)
+                return candidates[0][1]
+        except Exception:
+            pass
+        return None
 
     def get_active_chat_from_http_only(self) -> Optional[ChatTargetInfo]:
         """
-        Descobre a conversa ativa APENAS lendo o JSON HTTP de `/json/list` (sem abrir WebSocket!).
+        Descobre a conversa ativa lendo os alvos HTTP de `/json/list`.
+        Suporta tanto janelas/rotas `/c/<uuid>` quanto webviews embutidas do Antigravity IDE.
         Ideal para o ChatWatcher rodar em background com ZERO impacto na IDE.
         """
         for port in self.get_candidate_ports():
@@ -91,11 +119,17 @@ class AntigravityCDPBridge:
             for t in raw_targets:
                 url = t.get("url") or ""
                 ws_url = t.get("webSocketDebuggerUrl") or ""
-                m = CONVERSATION_URL_RE.search(url)
-                if not m or not ws_url:
+                if not ws_url:
                     continue
-                conv_id = m.group(1)
                 is_ide = "hostvariant=antigravity-ide" in url.lower() or "extensionvariant=vs-code" in url.lower()
+                m = CONVERSATION_URL_RE.search(url)
+                conv_id = m.group(1) if m else None
+                if not conv_id and is_ide:
+                    conv_id = self.get_latest_brain_conversation_id()
+
+                if not conv_id and not is_ide:
+                    continue
+
                 chat_targets.append(
                     ChatTargetInfo(
                         port=port,
@@ -145,21 +179,24 @@ class AntigravityCDPBridge:
         if not ws_url:
             return None
 
-        match = CONVERSATION_URL_RE.search(url)
-        if not match:
-            return None
-        conv_id = match.group(1)
         is_ide = "hostvariant=antigravity-ide" in url.lower() or "extensionvariant=vs-code" in url.lower()
+        match = CONVERSATION_URL_RE.search(url)
+        # Se não for URL /c/ nem iframe do Antigravity IDE, descarta
+        if not match and not is_ide and target.get("type") not in ("page", "iframe"):
+            return None
 
         js_probe = """
         (() => {
             const msgInput = document.querySelector('[aria-label="Message input"][contenteditable="true"], [role="combobox"][contenteditable="true"], [role="textbox"][contenteditable="true"], textarea');
             const cancelBtn = document.querySelector('[data-testid="input-cancel-button"], button[aria-label*="Cancel" i]');
+            const sel = document.querySelector('div[data-testid="conversation-row-sidebar"][data-selected="true"]');
+            const cascadeId = sel ? sel.getAttribute('data-cascade-id') : null;
             return {
                 hasFocus: document.hasFocus(),
                 visibilityState: document.visibilityState || 'unknown',
                 hasMessageInput: !!msgInput,
                 isAgentBusy: !!cancelBtn,
+                cascadeId: cascadeId,
                 title: document.title
             };
         })()
@@ -174,6 +211,10 @@ class AntigravityCDPBridge:
                     timeout=2.0,
                 )
                 val = resp.get("result", {}).get("result", {}).get("value", {}) or {}
+                conv_id = match.group(1) if match else val.get("cascadeId")
+                if not conv_id and is_ide:
+                    conv_id = self.get_latest_brain_conversation_id()
+
                 info = ChatTargetInfo(
                     port=port,
                     target_id=target_id,
@@ -204,7 +245,7 @@ class AntigravityCDPBridge:
             return None
 
     async def find_active_chat_Async(self, verbose: bool = True) -> Optional[ChatTargetInfo]:
-        """Localiza apenas targets de conversa (`/c/<uuid>`) sem nunca mexer no workbench do VS Code."""
+        """Localiza targets de conversa (`/c/<uuid>` ou painel embutido do Antigravity IDE)."""
         candidates: List[ChatTargetInfo] = []
         for port in self.get_candidate_ports():
             raw_targets = self.fetch_raw_targets(port)
@@ -212,8 +253,14 @@ class AntigravityCDPBridge:
                 continue
             for t in raw_targets:
                 t_url = t.get("url") or ""
-                # Filtra ESTRITAMENTE targets que são páginas/iframes de conversa `/c/<uuid>`
-                if "/c/" not in t_url:
+                # Filtra targets que são conversa /c/<uuid> OU webview do IDE
+                is_candidate = (
+                    "/c/" in t_url
+                    or "antigravity-ide" in t_url.lower()
+                    or "extensionvariant=vs-code" in t_url.lower()
+                    or t.get("type") in ("page", "iframe")
+                )
+                if not is_candidate:
                     continue
                 info = await self._probe_chat_target(port, t)
                 if info and info.has_message_input:
@@ -223,7 +270,7 @@ class AntigravityCDPBridge:
 
         if not candidates:
             if verbose:
-                dbg.warn("CDP", "Nenhum target de chat (`/c/...`) encontrado nas portas CDP", ports=self.get_candidate_ports())
+                dbg.warn("CDP", "Nenhum target de chat (`/c/...` ou IDE) encontrado nas portas CDP", ports=self.get_candidate_ports())
             return None
 
         # Prioriza:
@@ -570,6 +617,11 @@ class AntigravityCDPBridge:
             async with websockets.connect(active.ws_url) as ws:
                 js_nav = f"""
                 (() => {{
+                    const row = document.querySelector('[data-cascade-id="{target_conv_id}"]');
+                    if (row) {{
+                        row.click();
+                        return {{ method: 'click_sidebar_row', id: '{target_conv_id}' }};
+                    }}
                     const link = document.querySelector('a[href*="{target_conv_id}"]');
                     if (link) {{
                         link.click();
