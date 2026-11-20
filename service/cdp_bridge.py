@@ -641,41 +641,62 @@ class AntigravityCDPBridge:
         if not active or not active.ws_url:
             return False
 
-        target_url = f"/c/{target_conv_id}"
+        # Sanitiza o ID (UUID) para evitar injeção de JS
+        conv_id = "".join(ch for ch in str(target_conv_id) if ch.isalnum() or ch == "-")
+        if not conv_id:
+            return False
 
         async def _do_switch():
-            async with websockets.connect(active.ws_url) as ws:
+            async with websockets.connect(active.ws_url, max_size=None) as ws:
+                # O row [data-cascade-id] da sidebar é uma DIV container: dar .click() nela NÃO navega.
+                # O que navega é o <a href="/c/<id>?..."> dentro dela (Link do router SPA).
                 js_nav = f"""
-                (() => {{
-                    const row = document.querySelector('[data-cascade-id="{target_conv_id}"]');
-                    if (row) {{
-                        row.click();
-                        return {{ method: 'click_sidebar_row', id: '{target_conv_id}' }};
-                    }}
-                    const link = document.querySelector('a[href*="{target_conv_id}"]');
+                (async () => {{
+                    const id = '{conv_id}';
+                    const isThere = () => location.pathname.includes('/c/' + id);
+                    if (isThere()) return {{ method: 'already_active', ok: true }};
+
+                    const fire = (el) => {{
+                        el.scrollIntoView({{ block: 'center' }});
+                        const opts = {{ bubbles: true, cancelable: true, view: window, button: 0 }};
+                        el.dispatchEvent(new PointerEvent('pointerdown', opts));
+                        el.dispatchEvent(new MouseEvent('mousedown', opts));
+                        el.dispatchEvent(new PointerEvent('pointerup', opts));
+                        el.dispatchEvent(new MouseEvent('mouseup', opts));
+                        el.click();
+                    }};
+                    const waitNav = async (ms) => {{
+                        const t0 = Date.now();
+                        while (Date.now() - t0 < ms) {{
+                            if (isThere()) return true;
+                            await new Promise(r => setTimeout(r, 100));
+                        }}
+                        return isThere();
+                    }};
+
+                    const row = document.querySelector('[data-cascade-id="' + id + '"]');
+                    const link = (row && row.querySelector('a[href*="/c/' + id + '"]'))
+                              || document.querySelector('a[href*="/c/' + id + '"]');
                     if (link) {{
-                        link.click();
-                        return {{ method: 'click_sidebar_link', href: link.getAttribute('href') }};
+                        fire(link);
+                        if (await waitNav(2500)) return {{ method: 'click_sidebar_link', ok: true }};
                     }}
-                    // Se não tiver o link direto na sidebar visível, navega via History API ou location
-                    if (window.history && window.history.pushState) {{
-                        window.history.pushState(null, '', '{target_url}');
-                        window.dispatchEvent(new PopStateEvent('popstate'));
-                        return {{ method: 'history_pushState', url: '{target_url}' }};
-                    }}
-                    window.location.href = '{target_url}';
-                    return {{ method: 'location_href', url: '{target_url}' }};
+
+                    // Fallback: conversa fora da sidebar visível -> navegação direta preservando a query do webview
+                    location.assign(location.origin + '/c/' + id + location.search);
+                    return {{ method: 'location_assign', ok: true, hadLink: !!link }};
                 }})()
                 """
                 resp = await self._cdp_call(
                     ws,
                     active.target_id,
                     "Runtime.evaluate",
-                    {"expression": js_nav, "returnByValue": True},
+                    {"expression": js_nav, "returnByValue": True, "awaitPromise": True},
+                    timeout=8.0,
                 )
-                val = resp.get("result", {}).get("result", {}).get("value", {})
-                dbg.info("CDP", f"Navegação para conversa {target_conv_id} acionada", **val)
-                return True
+                val = resp.get("result", {}).get("result", {}).get("value", {}) or {}
+                dbg.info("CDP", f"Navegação para conversa {conv_id} acionada", **val)
+                return bool(val.get("ok"))
 
         try:
             return asyncio.run(_do_switch())
@@ -704,7 +725,7 @@ class AntigravityCDPBridge:
                             return {{ method: 'click_project_new_chat', href: projLink.getAttribute('href') }};
                         }}
                     }}
-                    const newBtn = document.querySelector('a[href="/"], button[aria-label="New Conversation"]');
+                    const newBtn = document.querySelector('[data-testid="new-conversation-button"], a[href="/"], a[href^="/?"], button[aria-label="New Conversation"]');
                     if (newBtn) {{
                         newBtn.click();
                         return {{ method: 'click_new_convo_button' }};
