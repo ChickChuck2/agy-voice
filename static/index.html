@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="/static/css/style.css?v=3.3">
+    <link rel="stylesheet" href="/static/css/style.css?v=3.6">
 </head>
 <body>
     <!-- Background Neural Glows -->
@@ -250,7 +250,10 @@
                     </div>
                     <div class="plan-actions-right">
                         <button type="button" class="btn-approve-plan" onclick="approvePlanAndProceed(event)">
-                            <i class="fa-solid fa-check"></i> Aprovar Plano (Prosseguir)
+                            <i class="fa-solid fa-check"></i> Aprovar (Prosseguir)
+                        </button>
+                        <button type="button" class="btn-dismiss-plan" onclick="dismissPlan(event)" title="Ocultar banner do plano">
+                            <i class="fa-solid fa-xmark"></i>
                         </button>
                         <i id="icon-plan-chevron" class="fa-solid fa-chevron-down"></i>
                     </div>
@@ -395,7 +398,7 @@
     <div id="toast-container" class="toast-stack"></div>
 
     <!-- Markdown Parser Local para Planos e Mensagens (.md, ####, listas, negrito, etc.) -->
-    <script src="/static/js/marked.min.js?v=3.5"></script>
-    <script src="/static/js/app.js?v=3.5"></script>
+    <script src="/static/js/marked.min.js?v=3.6"></script>
+    <script src="/static/js/app.js?v=3.6"></script>
 </body>
 </html>

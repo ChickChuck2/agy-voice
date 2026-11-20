@@ -223,11 +223,34 @@ function updatePlanBanner(activePlan) {
         return;
     }
 
+    // Se o usuário dispensou este plano nesta conversa, mantém oculto
+    const dismissed = sessionStorage.getItem("dismissed_plan_" + (currentState.conversation_id || "default"));
+    if (dismissed && parseInt(dismissed) >= (activePlan.updated_at || 0)) {
+        banner.classList.add("hidden");
+        return;
+    }
+
     banner.classList.remove("hidden");
     body.innerHTML = formatMarkdownSimple(activePlan.content);
-    if (timeLabel) {
-        timeLabel.textContent = "Plano pronto. Clique para revisar e aprovar.";
+    // Mantém o corpo recolhido (hidden) por padrão para não poluir o chat
+    if (!body.dataset.userExpanded) {
+        body.classList.add("hidden");
+        const icon = document.getElementById("icon-plan-chevron");
+        if (icon) icon.className = "fa-solid fa-chevron-down";
     }
+    if (timeLabel) {
+        timeLabel.textContent = "Plano de implementação disponível para revisão.";
+    }
+}
+
+function dismissPlan(event) {
+    if (event) event.stopPropagation();
+    const banner = document.getElementById("active-plan-banner");
+    if (banner) banner.classList.add("hidden");
+    if (currentState.active_plan && currentState.active_plan.updated_at) {
+        sessionStorage.setItem("dismissed_plan_" + (currentState.conversation_id || "default"), currentState.active_plan.updated_at);
+    }
+    showToast("Banner do plano recolhido.", "fa-xmark");
 }
 
 function togglePlanDetails() {
@@ -237,9 +260,11 @@ function togglePlanDetails() {
     const isHidden = body.classList.contains("hidden");
     if (isHidden) {
         body.classList.remove("hidden");
+        body.dataset.userExpanded = "true";
         if (icon) icon.className = "fa-solid fa-chevron-up";
     } else {
         body.classList.add("hidden");
+        delete body.dataset.userExpanded;
         if (icon) icon.className = "fa-solid fa-chevron-down";
     }
 }
@@ -553,16 +578,33 @@ function updateUIWithState(state, settings = null) {
         if (btnCardStart) btnCardStart.classList.remove("hidden");
     }
 
-    // 2. Pill Projeto Ativo no IDE
+    // 2. Pill Projeto Ativo no IDE (limpa qualquer URL crua e mantém conciso)
     const lblIde = document.getElementById("label-ide-project");
+    let cleanProject = activeProject || "";
+    if (cleanProject.includes("workspaceUri=")) {
+        const m = cleanProject.match(/workspaceUri=([^&]+)/i);
+        if (m) {
+            try {
+                cleanProject = decodeURIComponent(decodeURIComponent(m[1])).replace(/[\\/]$/, "").split(/[\\/]/).pop() || "agy-voice";
+            } catch(e) { cleanProject = "agy-voice"; }
+        }
+    }
+    if (cleanProject.startsWith("http://") || cleanProject.startsWith("https://") || cleanProject.includes("extensionView")) {
+        cleanProject = "agy-voice";
+    }
+    if (cleanProject.length > 22) {
+        cleanProject = cleanProject.slice(0, 20) + "...";
+    }
+
     if (pcOnline && ideConnected) {
-        lblIde.textContent = `IDE: ${activeProject}`;
-        document.getElementById("chat-project-heading").textContent = `Conversa Ativa • ${activeProject}`;
+        if (lblIde) lblIde.textContent = `IDE: ${cleanProject}`;
+        document.getElementById("chat-project-heading").textContent = `Conversa Ativa • ${cleanProject}`;
     } else if (pcOnline) {
-        lblIde.textContent = "IDE: Janela fechada";
-        document.getElementById("chat-project-heading").textContent = "Antigravity IDE (Janela fechada — clique em Abrir IDE)";
+        if (lblIde) lblIde.textContent = "IDE: Janela fechada";
+        document.getElementById("chat-project-heading").textContent = "Antigravity IDE (Janela fechada)";
     } else {
-        lblIde.textContent = "IDE: Desconectado";
+        if (lblIde) lblIde.textContent = "IDE: Desconectado";
+        document.getElementById("chat-project-heading").textContent = "Antigravity IDE (Offline)";
     }
 
     // 2.5 Atualiza banner do plano de implementação /plan (se houver)

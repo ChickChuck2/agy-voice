@@ -317,6 +317,10 @@ class AntigravityWorkspaceManager:
             return None
         try:
             stat = plan_path.stat()
+            # Planos com mais de 2 horas já foram concluídos e não devem poluir a tela
+            import time
+            if (time.time() - stat.st_mtime) > 7200:
+                return None
             content = plan_path.read_text(encoding="utf-8", errors="replace").strip()
             if not content:
                 return None

@@ -89,50 +89,51 @@ html, body {
 .topbar {
     position: relative;
     z-index: 10;
-    height: 68px;
-    padding: 0 24px;
+    height: 56px;
+    padding: 0 18px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    background: rgba(9, 13, 22, 0.82);
+    background: rgba(9, 13, 22, 0.94);
     backdrop-filter: blur(18px);
     border-bottom: 1px solid var(--border-subtle);
+    gap: 12px;
 }
 
 .brand-group {
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
 }
 
 .brand-logo {
     position: relative;
-    width: 42px;
-    height: 42px;
-    border-radius: 12px;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
     background: linear-gradient(135deg, rgba(0, 240, 255, 0.18), rgba(139, 92, 246, 0.25));
     border: 1px solid rgba(0, 240, 255, 0.4);
     display: flex;
     align-items: center;
     justify-content: center;
     color: var(--cyan-primary);
-    font-size: 1.2rem;
-    box-shadow: 0 0 20px rgba(0, 240, 255, 0.15);
+    font-size: 1.05rem;
+    box-shadow: 0 0 16px rgba(0, 240, 255, 0.15);
 }
 
 .brand-titles h1 {
-    font-size: 1.05rem;
+    font-size: 0.96rem;
     font-weight: 800;
     letter-spacing: 0.04em;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
 }
 
 .badge-version {
     font-family: var(--font-mono);
-    font-size: 0.68rem;
-    padding: 2px 7px;
+    font-size: 0.65rem;
+    padding: 2px 6px;
     border-radius: 999px;
     background: rgba(0, 240, 255, 0.12);
     color: var(--cyan-primary);
@@ -141,32 +142,41 @@ html, body {
 
 .brand-titles p {
     font-family: var(--font-mono);
-    font-size: 0.68rem;
+    font-size: 0.64rem;
     color: var(--text-secondary);
-    letter-spacing: 0.1em;
-    margin-top: 2px;
+    letter-spacing: 0.08em;
+    margin-top: 1px;
 }
 
 .telemetry-strip {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
+    gap: 7px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+.telemetry-strip::-webkit-scrollbar {
+    display: none;
 }
 
 .telemetry-pill {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 13px;
+    gap: 6px;
+    padding: 5px 10px;
     border-radius: 999px;
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     font-weight: 600;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid var(--border-subtle);
     color: var(--text-secondary);
     text-decoration: none;
     transition: all 0.2s ease;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .telemetry-pill.online {
@@ -198,7 +208,16 @@ html, body {
     border-color: rgba(139, 92, 246, 0.32);
     color: #c4b5fd;
     font-family: var(--font-mono);
-    font-size: 0.75rem;
+    font-size: 0.74rem;
+    max-width: 220px;
+    overflow: hidden;
+}
+
+.telemetry-pill.ide-pill span {
+    max-width: 155px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .telemetry-pill.clickable {
@@ -327,16 +346,37 @@ html, body {
     box-shadow: 0 0 14px rgba(16, 185, 129, 0.4);
 }
 
+.btn-dismiss-plan {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.74rem;
+    transition: 0.2s;
+}
+
+.btn-dismiss-plan:hover {
+    background: rgba(244, 63, 94, 0.2);
+    border-color: rgba(244, 63, 94, 0.5);
+    color: #fda4af;
+}
+
 .plan-body {
-    margin-top: 12px;
-    padding: 16px 18px;
+    margin-top: 10px;
+    padding: 12px 14px;
     border-radius: var(--radius-md);
     background: #060911;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    max-height: 380px;
+    max-height: 260px;
     overflow-y: auto;
-    font-size: 0.84rem;
-    line-height: 1.6;
+    font-size: 0.82rem;
+    line-height: 1.5;
     color: #cbd5e1;
 }
 
@@ -667,29 +707,30 @@ html, body {
 .cockpit-grid {
     position: relative;
     z-index: 5;
-    height: calc(100vh - 68px);
-    padding: 18px 24px;
+    height: calc(100vh - 56px);
+    padding: 12px 18px;
     display: grid;
-    grid-template-columns: 390px 1fr;
-    gap: 18px;
+    grid-template-columns: 310px 1fr;
+    gap: 14px;
 }
 
 /* Left Control Deck */
 .control-deck {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     overflow-y: auto;
-    padding-right: 4px;
+    padding-right: 3px;
+    scrollbar-width: thin;
 }
 
 .deck-card {
     background: var(--bg-surface);
     backdrop-filter: blur(18px);
     border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    padding: 16px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 
 .card-header {
@@ -772,13 +813,13 @@ html, body {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 10px 0 4px;
+    padding: 4px 0 2px;
 }
 
 .neural-orb {
     position: relative;
-    width: 108px;
-    height: 108px;
+    width: 68px;
+    height: 68px;
     border-radius: 50%;
     border: none;
     background: transparent;
@@ -792,18 +833,18 @@ html, body {
 .orb-core {
     position: relative;
     z-index: 2;
-    width: 82px;
-    height: 82px;
+    width: 52px;
+    height: 52px;
     border-radius: 50%;
     background: radial-gradient(circle at 30% 30%, #1e293b, #090d16);
     border: 2px solid rgba(0, 240, 255, 0.45);
     box-shadow:
-        0 0 28px rgba(0, 240, 255, 0.22),
-        inset 0 0 18px rgba(0, 240, 255, 0.18);
+        0 0 18px rgba(0, 240, 255, 0.22),
+        inset 0 0 12px rgba(0, 240, 255, 0.18);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 1.75rem;
+    font-size: 1.25rem;
     color: var(--cyan-primary);
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -811,12 +852,12 @@ html, body {
 .neural-orb:hover .orb-core {
     transform: scale(1.05);
     border-color: var(--cyan-primary);
-    box-shadow: 0 0 36px rgba(0, 240, 255, 0.4), inset 0 0 22px rgba(0, 240, 255, 0.28);
+    box-shadow: 0 0 28px rgba(0, 240, 255, 0.4), inset 0 0 16px rgba(0, 240, 255, 0.28);
 }
 
 .orb-waves span {
     position: absolute;
-    inset: 12px;
+    inset: 6px;
     border-radius: 50%;
     border: 1.5px solid var(--cyan-primary);
     opacity: 0;
@@ -856,20 +897,20 @@ html, body {
 }
 
 .orb-caption {
-    margin-top: 10px;
-    font-size: 0.8rem;
+    margin-top: 4px;
+    font-size: 0.72rem;
     color: var(--text-secondary);
     text-align: center;
 }
 
 .transcript-bubble {
-    margin-top: 10px;
+    margin-top: 6px;
     width: 100%;
-    padding: 9px 12px;
+    padding: 6px 10px;
     border-radius: var(--radius-sm);
     background: rgba(0, 240, 255, 0.08);
     border: 1px solid rgba(0, 240, 255, 0.3);
-    font-size: 0.82rem;
+    font-size: 0.78rem;
     color: #e0f2fe;
     text-align: center;
     font-style: italic;
@@ -879,22 +920,22 @@ html, body {
 .assistant-state-box {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px 14px;
-    border-radius: var(--radius-md);
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid var(--border-subtle);
-    margin-bottom: 12px;
+    margin-bottom: 8px;
 }
 
 .state-icon-wrap {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 1.05rem;
+    font-size: 0.88rem;
     flex-shrink: 0;
     background: rgba(255, 255, 255, 0.06);
 }
@@ -1000,15 +1041,15 @@ html, body {
 .hardware-controls-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 8px;
+    gap: 6px;
 }
 
 .hw-btn {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 10px 11px;
-    border-radius: var(--radius-md);
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 8px;
     border: 1px solid var(--border-subtle);
     background: rgba(255, 255, 255, 0.03);
     color: var(--text-main);
@@ -1041,9 +1082,9 @@ html, body {
 }
 
 .hw-btn i {
-    font-size: 1rem;
+    font-size: 0.9rem;
     color: var(--text-secondary);
-    width: 20px;
+    width: 16px;
     text-align: center;
 }
 
@@ -1054,30 +1095,30 @@ html, body {
 }
 
 .hw-btn-text span {
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     font-weight: 600;
 }
 
 .hw-btn-text small {
-    font-size: 0.67rem;
+    font-size: 0.65rem;
     color: var(--text-secondary);
 }
 
 .btn-stop-tts {
-    margin-top: 9px;
+    margin-top: 6px;
     width: 100%;
-    padding: 9px;
-    border-radius: var(--radius-sm);
+    padding: 6px;
+    border-radius: 6px;
     border: 1px solid rgba(244, 63, 94, 0.28);
     background: rgba(244, 63, 94, 0.08);
     color: #fda4af;
-    font-size: 0.76rem;
+    font-size: 0.72rem;
     font-weight: 600;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
+    gap: 6px;
     transition: 0.18s;
 }
 

@@ -130,11 +130,26 @@ class AntigravityCDPBridge:
                 if not conv_id and not is_ide:
                     continue
 
+                t_title = t.get("title") or ""
+                if "workspaceuri=" in t_title.lower() or t_title.startswith("http") or "extensionview" in t_title.lower():
+                    m_ws = re.search(r"workspaceUri=([^&]+)", t_title, re.IGNORECASE)
+                    if m_ws:
+                        try:
+                            import urllib.parse
+                            dec = urllib.parse.unquote(urllib.parse.unquote(m_ws.group(1)))
+                            clean_proj = dec.rstrip("/\\").split("/")[-1].split("\\")[-1]
+                            if clean_proj:
+                                t_title = clean_proj
+                        except Exception:
+                            t_title = "agy-voice"
+                    else:
+                        t_title = "agy-voice"
+
                 chat_targets.append(
                     ChatTargetInfo(
                         port=port,
                         target_id=t.get("id", ""),
-                        title=t.get("title", ""),
+                        title=t_title,
                         url=url,
                         ws_url=ws_url,
                         conversation_id=conv_id,
@@ -215,10 +230,25 @@ class AntigravityCDPBridge:
                 if not conv_id and is_ide:
                     conv_id = self.get_latest_brain_conversation_id()
 
+                info_title = val.get("title") or title or ""
+                if "workspaceuri=" in info_title.lower() or info_title.startswith("http") or "extensionview" in info_title.lower():
+                    m_ws = re.search(r"workspaceUri=([^&]+)", url, re.IGNORECASE)
+                    if m_ws:
+                        try:
+                            import urllib.parse
+                            dec = urllib.parse.unquote(urllib.parse.unquote(m_ws.group(1)))
+                            clean_proj = dec.rstrip("/\\").split("/")[-1].split("\\")[-1]
+                            if clean_proj:
+                                info_title = clean_proj
+                        except Exception:
+                            info_title = "agy-voice"
+                    else:
+                        info_title = "agy-voice"
+
                 info = ChatTargetInfo(
                     port=port,
                     target_id=target_id,
-                    title=val.get("title") or title,
+                    title=info_title,
                     url=url,
                     ws_url=ws_url,
                     conversation_id=conv_id,

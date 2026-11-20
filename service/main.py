@@ -106,13 +106,31 @@ class AntigravityVoiceOrchestrator:
 
     def _extract_clean_project_name(self, raw_title: str) -> str:
         if not raw_title:
-            return ""
+            return "agy-voice"
+        # Se for uma URL crua do iframe (com workspaceUri ou extensionView), extrai o nome da pasta do projeto
+        if "workspaceuri=" in raw_title.lower() or raw_title.startswith("http") or "extensionview" in raw_title.lower():
+            m = re.search(r"workspaceUri=([^&]+)", raw_title, re.IGNORECASE)
+            if m:
+                try:
+                    import urllib.parse
+                    decoded = urllib.parse.unquote(urllib.parse.unquote(m.group(1)))
+                    clean = decoded.rstrip("/\\").split("/")[-1].split("\\")[-1]
+                    if clean:
+                        return clean
+                except Exception:
+                    pass
+            return "agy-voice"
+
         # Ex: "PuzzleBox - Antigravity - main.py" -> "PuzzleBox"
         parts = [p.strip() for p in raw_title.split(" - ") if p.strip()]
         for p in parts:
-            if p.lower() not in ("antigravity", "visual studio code", "insiders"):
-                return p
-        return parts[0] if parts else raw_title[:40]
+            if p.lower() not in ("antigravity", "visual studio code", "insiders", "outside of project"):
+                if not p.startswith("http://") and not p.startswith("https://") and len(p) < 40:
+                    return p
+        first = parts[0] if parts else ""
+        if first and not first.startswith("http") and len(first) < 40:
+            return first
+        return "agy-voice"
 
     def build_remote_state_snapshot(self) -> Dict[str, Any]:
         """Monta o snapshot completo do PC e do Antigravity IDE para a Vercel e o CasaOS."""
