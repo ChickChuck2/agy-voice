@@ -1080,7 +1080,25 @@ function closeSettingsModal() {
     document.getElementById("modal-settings")?.classList.add("hidden");
 }
 
+function switchMobileTab(tabName) {
+    document.body.classList.remove("mobile-tab-chat", "mobile-tab-controls");
+    const btnChat = document.getElementById("tab-btn-chat");
+    const btnControls = document.getElementById("tab-btn-controls");
+
+    if (tabName === "controls") {
+        document.body.classList.add("mobile-tab-controls");
+        if (btnChat) btnChat.classList.remove("active");
+        if (btnControls) btnControls.classList.add("active");
+    } else {
+        document.body.classList.add("mobile-tab-chat");
+        if (btnChat) btnChat.classList.add("active");
+        if (btnControls) btnControls.classList.remove("active");
+        setTimeout(scrollChatToBottom, 60);
+    }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
+    document.body.classList.add("mobile-tab-chat");
     setupWebSpeechRecognition();
 
     // Form Composer

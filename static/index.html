@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="/static/css/style.css?v=3.6">
+    <link rel="stylesheet" href="/static/css/style.css?v=3.7">
 </head>
 <body>
     <!-- Background Neural Glows -->
@@ -95,6 +95,18 @@
             </button>
         </div>
     </header>
+
+    <!-- Barra de Navegação Segmentada Mobile (Android / Smartphones) -->
+    <nav class="mobile-nav-bar">
+        <button type="button" class="mobile-nav-btn active" id="tab-btn-chat" onclick="switchMobileTab('chat')">
+            <i class="fa-solid fa-comments"></i>
+            <span>Chat IDE</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" id="tab-btn-controls" onclick="switchMobileTab('controls')">
+            <i class="fa-solid fa-sliders"></i>
+            <span>Voz & PC</span>
+        </button>
+    </nav>
 
     <!-- Main Cockpit Layout -->
     <main class="cockpit-grid">
@@ -398,7 +410,7 @@
     <div id="toast-container" class="toast-stack"></div>
 
     <!-- Markdown Parser Local para Planos e Mensagens (.md, ####, listas, negrito, etc.) -->
-    <script src="/static/js/marked.min.js?v=3.6"></script>
-    <script src="/static/js/app.js?v=3.6"></script>
+    <script src="/static/js/marked.min.js?v=3.7"></script>
+    <script src="/static/js/app.js?v=3.7"></script>
 </body>
 </html>
