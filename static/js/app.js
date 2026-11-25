@@ -1083,12 +1083,15 @@ function closeSettingsModal() {
 function scrollChatToBottom() {
     const feed = document.getElementById("chat-messages-feed");
     if (feed) {
-        feed.scrollTop = feed.scrollHeight;
+        requestAnimationFrame(() => {
+            feed.scrollTop = feed.scrollHeight;
+        });
     }
 }
 
 function switchMobileTab(tabName) {
-    document.body.classList.remove("mobile-tab-chat", "mobile-tab-controls");
+    document.body.classList.remove("mobile-tab-chat");
+    document.body.classList.remove("mobile-tab-controls");
     const btnChat = document.getElementById("tab-btn-chat");
     const btnControls = document.getElementById("tab-btn-controls");
 
@@ -1101,7 +1104,25 @@ function switchMobileTab(tabName) {
         if (btnChat) btnChat.classList.add("active");
         if (btnControls) btnControls.classList.remove("active");
         setTimeout(scrollChatToBottom, 60);
+        setTimeout(scrollChatToBottom, 200);
     }
+}
+
+// Suporte avançado para redimensionamento e teclado virtual no Android
+if (typeof window !== "undefined" && window.visualViewport) {
+    window.visualViewport.addEventListener("resize", () => {
+        if (window.innerWidth <= 860) {
+            const grid = document.querySelector(".cockpit-grid");
+            if (grid) {
+                const topbar = document.querySelector(".topbar");
+                const navBar = document.querySelector(".mobile-nav-bar");
+                const topH = (topbar ? topbar.offsetHeight : 46) + (navBar ? navBar.offsetHeight : 40);
+                const h = Math.max(200, window.visualViewport.height - topH);
+                grid.style.height = `${h}px`;
+                setTimeout(scrollChatToBottom, 80);
+            }
+        }
+    });
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
