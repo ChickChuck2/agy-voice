@@ -173,6 +173,10 @@ class RemoteSyncBridge:
             dbg.warn("SYNC", f"Porta LAN {self.lan_port} ocupada ou indisponível ({exc}); operando via Firestore.")
 
     def _compute_state_hash(self, st: Dict[str, Any]) -> str:
+        quotas_sig = [
+            (m.get("name"), m.get("remaining_pct"), m.get("disabled"), m.get("is_selected"))
+            for m in (st.get("model_quotas") or [])
+        ]
         basis = {
             "online": st.get("pc_online"),
             "ide": st.get("ide_connected"),
@@ -183,6 +187,8 @@ class RemoteSyncBridge:
             "auto_read": st.get("auto_read_pc"),
             "project": st.get("active_project"),
             "conv_id": st.get("conversation_id"),
+            "selected_model": st.get("selected_model"),
+            "quotas": quotas_sig,
             "last_step": (st.get("recent_messages") or [{}])[-1].get("step_index") if st.get("recent_messages") else -1,
             "plan_mtime": (st.get("active_plan") or {}).get("updated_at"),
         }

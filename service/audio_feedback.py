@@ -17,7 +17,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from logger import dbg, log_execution_time
 
@@ -53,6 +53,7 @@ class SoundEffectsAndTTS:
         self._tts_lock = threading.RLock()
         self._stop_requested = threading.Event()
         self._is_speaking = threading.Event()
+        self.last_stop_reason: str = ""
         self._sfx_cache: dict[str, bytes] = {}
         self._temp_dir = Path(tempfile.gettempdir()) / "agy_voice_tts"
         self._temp_dir.mkdir(parents=True, exist_ok=True)
@@ -142,6 +143,8 @@ class SoundEffectsAndTTS:
             "new_message": [(783.99, 0.09, 0.55), (987.77, 0.09, 0.55), (1174.66, 0.16, 0.60)],
             # Usuário escolheu NÃO ler ou silêncio/cancelar
             "skip": [(440.00, 0.08, 0.45), (329.63, 0.12, 0.40)],
+            # Desligamento limpo do programa AGY-Voice
+            "shutdown": [(659.25, 0.09, 0.45), (523.25, 0.09, 0.42), (392.00, 0.16, 0.40)],
             # Erro ou aviso de falha
             "error": [(220.00, 0.12, 0.60), (0.0, 0.04, 0.0), (196.00, 0.18, 0.60)],
         }
@@ -222,6 +225,7 @@ class SoundEffectsAndTTS:
         """Interrompe imediatamente qualquer fala em andamento."""
         if self._is_speaking.is_set():
             dbg.info("TTS", f"Solicitada interrupção imediata da fala TTS", reason=reason)
+            self.last_stop_reason = reason
             self._stop_requested.set()
             if self._mixer_initialized and HAS_PYGAME:
                 try:
@@ -234,7 +238,9 @@ class SoundEffectsAndTTS:
         self,
         text: str,
         clean_markdown: bool = True,
-        interrupt_check: Optional[callable] = None,
+        interrupt_check: Optional[Callable[[], bool]] = None,
+        on_playback_start: Optional[Callable[[str], None]] = None,
+        on_playback_end: Optional[Callable[[], None]] = None,
     ) -> bool:
         """
         Converte `text` em fala usando `edge-tts` e reproduz via `pygame.mixer.music`.
@@ -242,6 +248,7 @@ class SoundEffectsAndTTS:
         """
         with self._tts_lock:
             self._stop_requested.clear()
+            self.last_stop_reason = ""
             spoken_text = self.clean_markdown_for_speech(text) if clean_markdown else text.strip()
             if not spoken_text:
                 dbg.warn("TTS", "Texto vazio após limpeza de Markdown; nada para sintetizar")
@@ -257,6 +264,7 @@ class SoundEffectsAndTTS:
             )
 
             mp3_path = self._temp_dir / f"tts_{int(time.time() * 1000)}_{threading.get_ident()}.mp3"
+            playback_started = False
             try:
                 t_synth = time.perf_counter()
                 asyncio.run(self._generate_edge_tts_file(spoken_text, mp3_path))
@@ -282,6 +290,13 @@ class SoundEffectsAndTTS:
                 pygame.mixer.music.load(str(mp3_path))
                 pygame.mixer.music.set_volume(self.volume)
                 pygame.mixer.music.play()
+                playback_started = True
+
+                if on_playback_start is not None:
+                    try:
+                        on_playback_start(spoken_text)
+                    except Exception as cb_exc:
+                        dbg.warn("TTS", f"Erro no callback on_playback_start: {cb_exc}")
 
                 t_play = time.perf_counter()
                 # O Edge-TTS adiciona ~1.3s de silêncio mudo no final de todo MP3.
@@ -309,6 +324,11 @@ class SoundEffectsAndTTS:
                 dbg.error("TTS", f"Erro durante síntese/reprodução TTS: {exc}")
                 return False
             finally:
+                if playback_started and on_playback_end is not None:
+                    try:
+                        on_playback_end()
+                    except Exception as cb_end_exc:
+                        dbg.warn("TTS", f"Erro no callback on_playback_end: {cb_end_exc}")
                 self._is_speaking.clear()
                 try:
                     if self._mixer_initialized and HAS_PYGAME:

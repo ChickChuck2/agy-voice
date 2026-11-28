@@ -23,6 +23,10 @@ import websockets
 from logger import dbg, log_execution_time
 
 CONVERSATION_URL_RE = re.compile(r"/c/([0-9a-fA-F-]{36})")
+EFFORT_SUFFIX_RE = re.compile(
+    r"\s*\((Low|Medium|High|XHigh|Minimal|Max|Thinking)\)\s*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -47,6 +51,11 @@ class AntigravityCDPBridge:
         self.base_port = base_port
         self.port_range = port_range
         self._msg_id = 0
+        self._model_quotas_cache: Dict[str, Any] = {
+            "selected_model": "",
+            "models": [],
+            "updated_at": 0.0,
+        }
 
     def _next_id(self) -> int:
         self._msg_id += 1
@@ -749,3 +758,167 @@ class AntigravityCDPBridge:
         except Exception as exc:
             dbg.error("CDP", f"Erro ao iniciar nova conversa: {exc}")
             return False
+
+    @staticmethod
+    def group_model_quotas(
+        raw_options: List[Dict[str, Any]],
+        selected_label: str = "",
+    ) -> List[Dict[str, Any]]:
+        """
+        Agrupa variantes de esforço (Low/Medium/High/XHigh) dinamicamente quando compartilham
+        a mesma porcentagem restante e resetTime, sem depender de nomes fixos.
+        """
+        buckets: Dict[tuple, Dict[str, Any]] = {}
+        order: List[tuple] = []
+        base_signatures: Dict[str, set] = {}
+
+        parsed_rows: List[Dict[str, Any]] = []
+        for item in raw_options:
+            label = str(item.get("label") or "").strip()
+            if not label:
+                continue
+            pct_val = item.get("remaining_pct")
+            pct = round(float(pct_val), 1) if pct_val is not None else None
+
+            reset_raw = item.get("reset_ts")
+            try:
+                reset_ts = int(reset_raw) if reset_raw not in (None, "", 0, "0") else None
+            except (TypeError, ValueError):
+                reset_ts = None
+
+            m_eff = EFFORT_SUFFIX_RE.search(label)
+            base_name = EFFORT_SUFFIX_RE.sub("", label).strip() if m_eff else label
+            effort = m_eff.group(1) if m_eff else ""
+
+            sig = (pct, reset_ts, bool(item.get("disabled")))
+            base_signatures.setdefault(base_name, set()).add(sig)
+            parsed_rows.append({
+                "label": label,
+                "base_name": base_name,
+                "effort": effort,
+                "pct": pct,
+                "reset_ts": reset_ts,
+                "tag": str(item.get("tag") or "").strip(),
+                "disabled": bool(item.get("disabled")),
+                "sig": sig,
+            })
+
+        sel_norm = (selected_label or "").strip()
+        for row in parsed_rows:
+            # Se todas as variantes desse base_name têm a mesma cota/reset, agrupa sob base_name.
+            # Se houver cotas diferentes por esforço, mantém o label completo separado.
+            can_group = len(base_signatures.get(row["base_name"], set())) == 1
+            display_name = row["base_name"] if can_group else row["label"]
+            key = (display_name, row["sig"])
+
+            is_sel = bool(sel_norm) and (
+                row["label"] == sel_norm or (can_group and row["base_name"] == sel_norm)
+            )
+
+            if key not in buckets:
+                buckets[key] = {
+                    "name": display_name,
+                    "remaining_pct": row["pct"],
+                    "reset_ts": row["reset_ts"],
+                    "tag": row["tag"],
+                    "disabled": row["disabled"],
+                    "is_selected": is_sel,
+                    "efforts": [row["effort"]] if row["effort"] else [],
+                }
+                order.append(key)
+            else:
+                entry = buckets[key]
+                if row["effort"] and row["effort"] not in entry["efforts"]:
+                    entry["efforts"].append(row["effort"])
+                if is_sel:
+                    entry["is_selected"] = True
+                if not entry["tag"] and row["tag"]:
+                    entry["tag"] = row["tag"]
+
+        return [buckets[k] for k in order]
+
+    def get_model_quotas(
+        self,
+        force_refresh: bool = False,
+        cache_ttl_sec: float = 15.0,
+    ) -> Dict[str, Any]:
+        """
+        Extrai dinamicamente todos os modelos disponíveis e suas cotas (%) direto da UI
+        do Antigravity IDE via CDP (`[data-testid="model-selector-trigger"]` React Fiber).
+        """
+        now = time.time()
+        cached_at = float(self._model_quotas_cache.get("updated_at") or 0.0)
+        if not force_refresh and cached_at > 0 and (now - cached_at) < cache_ttl_sec:
+            return dict(self._model_quotas_cache)
+
+        active = self.get_active_chat_from_http_only()
+        if not active or not active.ws_url:
+            if cached_at > 0 and (now - cached_at) < 120.0:
+                return dict(self._model_quotas_cache)
+            return {"selected_model": "", "models": [], "updated_at": int(now)}
+
+        async def _fetch_quotas() -> Optional[Dict[str, Any]]:
+            async with websockets.connect(active.ws_url, max_size=None) as ws:
+                js_probe = r"""
+                (() => {
+                    const btn = document.querySelector('[data-testid="model-selector-trigger"]');
+                    if (!btn) return JSON.stringify({ error: 'no_trigger' });
+                    const fiberKey = Object.keys(btn).find(k => k.startsWith('__reactFiber'));
+                    if (!fiberKey) return JSON.stringify({ error: 'no_fiber' });
+                    let f = btn[fiberKey];
+                    const replacer = (k, v) => typeof v === 'bigint' ? v.toString() : v;
+                    while (f) {
+                        const props = f.memoizedProps;
+                        if (props && Array.isArray(props.modelOptions) && props.modelOptions.length > 0) {
+                            const opts = props.modelOptions.map(m => {
+                                const q = m && m.quotaInfo ? m.quotaInfo : null;
+                                const frac = q && typeof q.remainingFraction === 'number' ? q.remainingFraction : null;
+                                const rSec = q && q.resetTime && q.resetTime.seconds != null ? String(q.resetTime.seconds) : null;
+                                return {
+                                    label: (m && m.label) ? String(m.label) : '',
+                                    tag: (m && m.tagTitle) ? String(m.tagTitle) : '',
+                                    disabled: !!(m && m.disabled),
+                                    remaining_pct: frac !== null ? Math.round(frac * 1000) / 10 : null,
+                                    reset_ts: rSec
+                                };
+                            });
+                            return JSON.stringify({
+                                selected_model: (props.selectedModel && props.selectedModel.label) ? String(props.selectedModel.label) : '',
+                                options: opts
+                            }, replacer);
+                        }
+                        f = f.return;
+                    }
+                    return JSON.stringify({ error: 'model_options_not_found' });
+                })()
+                """
+                resp = await self._cdp_call(
+                    ws,
+                    active.target_id,
+                    "Runtime.evaluate",
+                    {"expression": js_probe, "returnByValue": True},
+                    timeout=2.5,
+                )
+                raw = resp.get("result", {}).get("result", {}).get("value")
+                if not raw:
+                    return None
+                return json.loads(raw) if isinstance(raw, str) else raw
+
+        try:
+            raw_data = asyncio.run(_fetch_quotas())
+            if raw_data and isinstance(raw_data, dict) and "options" in raw_data:
+                selected_label = str(raw_data.get("selected_model") or "").strip()
+                grouped = self.group_model_quotas(raw_data.get("options") or [], selected_label)
+                result = {
+                    "selected_model": selected_label,
+                    "models": grouped,
+                    "updated_at": int(time.time()),
+                }
+                self._model_quotas_cache = result
+                return dict(result)
+        except Exception as exc:
+            dbg.debug("CDP", f"Aviso ao consultar cotas de modelos via CDP: {exc}")
+
+        if cached_at > 0 and (now - cached_at) < 120.0:
+            return dict(self._model_quotas_cache)
+        return {"selected_model": "", "models": [], "updated_at": int(now)}

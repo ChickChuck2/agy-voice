@@ -78,6 +78,12 @@ const STATE_LABELS = {
         desc: "Reproduzindo voz neural pt-BR-AntonioNeural",
         icon: "fa-volume-high",
         cls: "state-listening"
+    },
+    SHUTTING_DOWN: {
+        title: "Desligando AGY-Voice...",
+        desc: "Encerrando serviço de voz no PC com segurança",
+        icon: "fa-power-off",
+        cls: "state-offline"
     }
 };
 
@@ -510,6 +516,44 @@ async function restartAgyVoice() {
     }
 }
 
+async function shutdownAgyVoice() {
+    if (!confirm("Deseja desligar e fechar o AGY-Voice no PC?")) {
+        return;
+    }
+    showToast("Enviando comando para desligar o AGY-Voice...", "fa-power-off");
+    try {
+        await triggerRemoteAction("shutdown_service");
+        showToast("AGY-Voice encerrado no computador.", "fa-circle-check");
+        setTimeout(refreshStatusNow, 1500);
+    } catch (err) {
+        showToast("Erro ao desligar: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
+async function refreshModelQuotasNow() {
+    showToast("Atualizando cotas dos modelos da IDE...", "fa-microchip");
+    try {
+        await triggerRemoteAction("refresh_quotas");
+        setTimeout(refreshStatusNow, 650);
+    } catch (err) {
+        showToast("Erro ao atualizar cotas: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
+function focusModelQuotas() {
+    if (window.innerWidth <= 860 && typeof switchMobileTab === "function") {
+        switchMobileTab("controls");
+    }
+    const card = document.getElementById("model-quotas-card");
+    if (card) {
+        setTimeout(() => {
+            card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            card.classList.add("highlight-flash");
+            setTimeout(() => card.classList.remove("highlight-flash"), 900);
+        }, 80);
+    }
+}
+
 /* ==========================================================================
    Renderização de Estado e Mensagens
    ========================================================================== */
@@ -692,8 +736,115 @@ function updateUIWithState(state, settings = null) {
 
     updateBrowserTTSButton();
 
+    // 8.5 Cotas dinâmicas de modelos (tokens restantes)
+    renderModelQuotas(currentState.model_quotas || [], currentState.selected_model || "");
+
     // 9. Mensagens da Conversa
     renderChatMessages(currentState.recent_messages || []);
+}
+
+let renderedQuotasSignature = "";
+
+function getQuotaLevelClass(pct) {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "quota-mid";
+    const num = Number(pct);
+    if (num >= 50) return "quota-high";
+    if (num >= 20) return "quota-mid";
+    return "quota-low";
+}
+
+function formatResetEta(resetTs) {
+    if (!resetTs) return "";
+    const diffSec = Math.floor(Number(resetTs) - Date.now() / 1000);
+    if (!Number.isFinite(diffSec) || diffSec <= 0) return "";
+    const days = Math.floor(diffSec / 86400);
+    const hours = Math.floor((diffSec % 86400) / 3600);
+    const mins = Math.floor((diffSec % 3600) / 60);
+    if (days > 0) return `Reseta em ${days}d ${hours}h`;
+    if (hours > 0) return `Reseta em ${hours}h ${mins}m`;
+    return `Reseta em ${Math.max(1, mins)}m`;
+}
+
+function formatPctLabel(pct) {
+    if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return "--%";
+    const num = Number(pct);
+    return Number.isInteger(num) ? `${num}%` : `${num.toFixed(1)}%`;
+}
+
+function renderModelQuotas(models, selectedModel) {
+    const list = document.getElementById("model-quotas-list");
+    const countBadge = document.getElementById("quota-models-count");
+    const pill = document.getElementById("pill-model-quota");
+    const pillLabel = document.getElementById("label-model-quota");
+
+    const items = Array.isArray(models) ? models : [];
+    const activeItem = items.find(m => m.is_selected) || items.find(m => selectedModel && m.name === selectedModel) || items[0] || null;
+
+    if (pill && pillLabel) {
+        if (activeItem && activeItem.remaining_pct !== null && activeItem.remaining_pct !== undefined) {
+            const pctStr = formatPctLabel(activeItem.remaining_pct);
+            const lvl = getQuotaLevelClass(activeItem.remaining_pct);
+            const shortName = String(activeItem.name || selectedModel || "Modelo")
+                .replace(/^Orchestrator\s*/i, "Orch ")
+                .replace(/^Gemini\s+/i, "G")
+                .replace(/^Claude\s+/i, "C.");
+            pillLabel.textContent = `${shortName}: ${pctStr}`;
+            pill.className = `telemetry-pill quota-pill clickable ${lvl}`;
+            pill.title = `Modelo ativo: ${activeItem.name} (${pctStr} disponível)`;
+        } else {
+            pill.classList.add("hidden");
+        }
+    }
+
+    if (countBadge) {
+        countBadge.textContent = items.length ? `${items.length} modelos` : "--";
+    }
+    if (!list) return;
+
+    const sig = JSON.stringify({
+        selectedModel,
+        items: items.map(m => [m.name, m.remaining_pct, m.reset_ts, m.tag, m.disabled, m.is_selected])
+    });
+    if (sig === renderedQuotasSignature) return;
+    renderedQuotasSignature = sig;
+
+    if (!items.length) {
+        list.innerHTML = `<div class="quota-empty">Conecte o Antigravity IDE no PC para ver as cotas em tempo real.</div>`;
+        return;
+    }
+
+    list.innerHTML = items.map(m => {
+        const pct = m.remaining_pct !== null && m.remaining_pct !== undefined ? Math.max(0, Math.min(100, Number(m.remaining_pct))) : null;
+        const pctStr = formatPctLabel(pct);
+        const lvl = getQuotaLevelClass(pct);
+        const widthPct = pct !== null ? pct : 0;
+        const resetText = formatResetEta(m.reset_ts);
+        const tagBadge = m.tag ? `<span class="quota-tag ${m.tag.toLowerCase().includes("leaving") ? "warn" : ""}">${escapeHtml(m.tag)}</span>` : "";
+        const selBadge = m.is_selected ? `<span class="quota-active-badge">ATIVO</span>` : "";
+        const effortsTxt = Array.isArray(m.efforts) && m.efforts.length ? `Níveis: ${m.efforts.join(", ")}` : "";
+
+        return `
+            <div class="quota-item ${m.is_selected ? "is-selected" : ""} ${m.disabled ? "is-disabled" : ""}">
+                <div class="quota-item-top">
+                    <div class="quota-name-group">
+                        <span class="quota-name" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span>
+                        ${selBadge}
+                        ${tagBadge}
+                    </div>
+                    <span class="quota-pct ${lvl}">${pctStr}</span>
+                </div>
+                <div class="quota-bar-track">
+                    <div class="quota-bar-fill ${lvl}" style="width: ${widthPct}%"></div>
+                </div>
+                ${(resetText || effortsTxt) ? `
+                    <div class="quota-item-meta">
+                        <span>${escapeHtml(effortsTxt)}</span>
+                        <span>${escapeHtml(resetText)}</span>
+                    </div>
+                ` : ""}
+            </div>
+        `;
+    }).join("");
 }
 
 function renderQuickPrompts(prompts) {

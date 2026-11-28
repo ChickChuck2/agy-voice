@@ -13,13 +13,19 @@ Por que esta versão resolve 100% das falhas de chamada:
 """
 
 import re
+import threading
 import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import speech_recognition as sr
 
-from logger import dbg, log_execution_time
+try:
+    from service.groq_intent import GroqVoiceIntentClassifier
+    from service.logger import dbg, log_execution_time
+except ImportError:
+    from groq_intent import GroqVoiceIntentClassifier
+    from logger import dbg, log_execution_time
 
 # Variações fonéticas que o Google STT (pt-BR) produz quando o usuário diz "Antigravity"
 # Também inclui comandos diretos como "ler resposta" / "leia a mensagem"
@@ -58,11 +64,129 @@ STOP_SPEAKING_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# ==========================================================================
+# Fallback Regex para Comandos Locais & Barge-In (sem acentos, lowercase)
+# ==========================================================================
+
+# Frases fortes: interrompem TTS em 0ms (fast-path) sem precisar esperar rede
+BARGE_IN_STOP_STRONG = re.compile(
+    r"\b("
+    r"cal[ae]\s*(?:a\s+)?boca|"
+    r"calado|"
+    r"fi(?:ca|que)\s+quiet[oa]|"
+    r"silencio|"
+    r"shiu|xiu|"
+    r"par[ae]\s+de\s+(?:falar|ler)|"
+    r"pode\s+parar(?:\s+de\s+falar)?|"
+    r"para\s+ai|"
+    r"cancel[ae]r?\s+(?:a\s+)?leitura|"
+    r"parar\s+(?:a\s+)?leitura|"
+    r"para\s+tudo|"
+    r"ja\s+deu|"
+    r"stop"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Frases suaves: usadas no fallback com filtro anti-eco contra o texto sendo falado
+BARGE_IN_STOP_SOFT = re.compile(
+    r"\b(par[ae]|chega|cancel[ae]r?|ta\s+bom|chega\s+de\s+falar)\b",
+    re.IGNORECASE,
+)
+
+BARGE_IN_REPEAT = re.compile(
+    r"\b("
+    r"repet[ae]|repetir|"
+    r"(?:fal[ae]|l[eê]|leia|ler|diz|diga)\s+(?:de\s+novo|novamente|outra\s+vez)|"
+    r"pode\s+repetir|"
+    r"volta\s+(?:do\s+comeco|ao\s+inicio)|"
+    r"comec[ae]\s+de\s+novo|"
+    r"nao\s+(?:entendi|ouvi|escutei)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+BARGE_IN_SHUTDOWN = re.compile(
+    r"\b("
+    r"fech[ae]r?\s+(?:o\s+)?(?:programa|app|aplicativo|servico|agy\s*voice|antigravity\s*voice)|"
+    r"encerr[ae]r?\s+(?:o\s+)?(?:programa|app|aplicativo|servico|agy\s*voice)|"
+    r"(?:se\s+)?deslig[ae]r?\s+(?:o\s+)?(?:programa|app|servico|sistema|tudo|agy\s*voice|antigravity\s*voice)|"
+    r"se\s+deslig[ae]"
+    r")\b",
+    re.IGNORECASE,
+)
+
+SHORT_SHUTDOWN_SINGLE = re.compile(r"^(?:se\s+)?deslig[ae]r?$", re.IGNORECASE)
+
+# Padrões ANCORADOS (^...$) após wake-word ("Antigravity, <cmd>") para evitar falsos positivos em prompts de código
+LOCAL_CONTROL_STOP = re.compile(
+    r"^(?:"
+    r"cal[ae]\s*(?:a\s+)?boca|"
+    r"calado|"
+    r"fi(?:ca|que)\s+quiet[oa]|"
+    r"silencio|"
+    r"shiu|xiu|"
+    r"par[ae]|"
+    r"par[ae]\s+de\s+(?:falar|ler)|"
+    r"pode\s+parar(?:\s+de\s+falar)?|"
+    r"para\s+tudo|"
+    r"cancel[ae]r?\s+(?:a\s+)?leitura|"
+    r"parar\s+(?:a\s+)?leitura|"
+    r"chega(?:\s+de\s+falar)?|"
+    r"ta\s+bom|"
+    r"stop"
+    r")$",
+    re.IGNORECASE,
+)
+
+LOCAL_CONTROL_REPEAT = re.compile(
+    r"^(?:nao\s+(?:entendi|ouvi|escutei)\s+)?(?:"
+    r"repet[ae]|repetir|"
+    r"pode\s+repetir|"
+    r"repet[ae]\s+(?:isso|a\s+mensagem|a\s+resposta|a\s+ultima(?:\s+(?:mensagem|resposta))?)|"
+    r"(?:fal[ae]|l[eê]|leia|ler|diz|diga)\s+(?:de\s+novo|novamente|outra\s+vez)|"
+    r"(?:l[eê]|leia|ler)\s+(?:a\s+)?(?:ultima\s+)?(?:mensagem|resposta)(?:\s+(?:de\s+novo|novamente))?|"
+    r"volta\s+(?:do\s+comeco|ao\s+inicio)|"
+    r"comec[ae]\s+de\s+novo|"
+    r"nao\s+(?:entendi|ouvi|escutei)"
+    r")$",
+    re.IGNORECASE,
+)
+
+LOCAL_CONTROL_SHUTDOWN = re.compile(
+    r"^(?:"
+    r"(?:se\s+)?deslig[ae]r?(?:\s+(?:o\s+)?(?:programa|app|aplicativo|servico|sistema|tudo|agy\s*voice|antigravity\s*voice))?|"
+    r"pode\s+(?:se\s+)?desligar|"
+    r"fech[ae]r?\s+(?:o\s+)?(?:programa|app|aplicativo|servico|agy\s*voice|antigravity\s*voice)|"
+    r"pode\s+fechar(?:\s+(?:o\s+)?programa)?|"
+    r"encerr[ae]r?(?:\s+(?:o\s+)?(?:programa|app|servico|agy\s*voice))?|"
+    r"sair(?:\s+do\s+programa)?"
+    r")$",
+    re.IGNORECASE,
+)
+
+FILLER_WORDS_RE = re.compile(
+    r"\b(?:por\s+favor|por\s+gentileza|por\s+obsequio|agora|ja|ai|aqui|pra\s+mim|para\s+mim|pode|consegue)\b",
+    re.IGNORECASE,
+)
+
 
 def strip_accents(text: str) -> str:
     return "".join(
         c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn"
     )
+
+
+def normalize_intent_text(text: str) -> str:
+    """Remove acentos, pontuação e espaços extras para comparação segura de comandos PT-BR."""
+    no_acc = strip_accents((text or "").lower())
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", no_acc)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _strip_polite_fillers(norm_text: str) -> str:
+    stripped = FILLER_WORDS_RE.sub(" ", norm_text)
+    return re.sub(r"\s+", " ", stripped).strip()
 
 
 class VoiceCommandListener:
@@ -87,6 +211,7 @@ class VoiceCommandListener:
         self.recognizer.pause_threshold = 1.15
         self.recognizer.non_speaking_duration = 0.40
         self.base_calibrated_threshold = float(energy_threshold)
+        self.intent_classifier = GroqVoiceIntentClassifier()
 
     @staticmethod
     def list_microphones() -> List[Tuple[int, str]]:
@@ -360,3 +485,208 @@ class VoiceCommandListener:
 
         dbg.warn("STT", f"Resposta ambígua para decisão de leitura: '{transcript}'")
         return None
+
+    # ==========================================================================
+    # Detecção Inteligente de Comandos Locais (Groq AI + Fast-Path + Fallback Regex)
+    # ==========================================================================
+
+    @classmethod
+    def parse_barge_in_command_regex(
+        cls,
+        alternatives: List[str],
+        spoken_text: str = "",
+    ) -> Optional[Tuple[str, str]]:
+        """Fallback determinístico por regex + proteção anti-eco durante TTS."""
+        norm_spoken = normalize_intent_text(spoken_text)
+
+        for alt in alternatives:
+            norm = normalize_intent_text(alt)
+            if not norm:
+                continue
+            words = norm.split()
+
+            if BARGE_IN_STOP_STRONG.search(norm):
+                return ("stop", alt)
+
+            if BARGE_IN_SHUTDOWN.search(norm) or (len(words) <= 3 and SHORT_SHUTDOWN_SINGLE.match(_strip_polite_fillers(norm))):
+                if not norm_spoken or ("deslig" not in norm_spoken and "fechar o programa" not in norm_spoken):
+                    return ("shutdown", alt)
+
+            if BARGE_IN_REPEAT.search(norm):
+                if len(words) <= 6 and (not norm_spoken or norm not in norm_spoken):
+                    return ("repeat", alt)
+
+            m_soft = BARGE_IN_STOP_SOFT.search(norm)
+            if m_soft and len(words) <= 4:
+                token = m_soft.group(1)
+                if not norm_spoken or token not in norm_spoken.split():
+                    return ("stop", alt)
+
+        return None
+
+    @classmethod
+    def parse_local_control_command_regex(cls, command_text: str) -> Optional[str]:
+        """
+        Fallback ancorado (^...$) para comandos ditos após a wake-word ("Antigravity, ...").
+        Exige frase curta (<= 7 palavras) para nunca interceptar prompts de programação.
+        """
+        norm = normalize_intent_text(command_text)
+        if not norm:
+            return None
+        words = norm.split()
+        if len(words) > 7:
+            return None
+
+        candidates = [norm]
+        no_fillers = _strip_polite_fillers(norm)
+        if no_fillers and no_fillers != norm:
+            candidates.append(no_fillers)
+
+        for cand in candidates:
+            if LOCAL_CONTROL_SHUTDOWN.match(cand):
+                return "shutdown"
+            if LOCAL_CONTROL_STOP.match(cand):
+                return "stop"
+            if LOCAL_CONTROL_REPEAT.match(cand):
+                return "repeat"
+
+        return None
+
+    def detect_barge_in_command(
+        self,
+        alternatives: List[str],
+        spoken_text: str = "",
+    ) -> Optional[Tuple[str, str]]:
+        """
+        Detecta comandos durante a reprodução do TTS (Barge-In):
+        1. Fast-path 0ms para comandos inequívocos ('cala a boca', 'silêncio', 'para de falar').
+        2. Classificação semântica via Groq AI (com texto sendo falado para proteção anti-eco).
+        3. Fallback regex se Groq estiver indisponível ou falhar.
+        """
+        if not alternatives:
+            return None
+
+        # 1. Fast-path 0ms (sem esperar chamada HTTP quando o usuário é direto)
+        for alt in alternatives:
+            norm = normalize_intent_text(alt)
+            if norm and BARGE_IN_STOP_STRONG.search(norm):
+                dbg.info("STT", f"[BARGE_IN] Fast-path STOP acionado ('{alt}')")
+                return ("stop", alt)
+
+        # 2. Classificação semântica via Groq AI
+        if self.intent_classifier.enabled:
+            groq_res = self.intent_classifier.classify(
+                alternatives,
+                context="barge_in",
+                currently_speaking=spoken_text,
+            )
+            if groq_res is not None:
+                intent, _, _ = groq_res
+                if intent in ("stop", "repeat", "shutdown"):
+                    return (intent, alternatives[0])
+                return None
+
+        # 3. Fallback regex
+        return self.parse_barge_in_command_regex(alternatives, spoken_text=spoken_text)
+
+    def detect_local_control_command(self, command_text: str) -> Optional[str]:
+        """
+        Classifica um comando dito após a wake-word ('Antigravity, <cmd>') em:
+        'stop', 'repeat', 'shutdown' ou None (prompt normal para a IDE).
+        """
+        if not command_text or not command_text.strip():
+            return None
+
+        if self.intent_classifier.enabled:
+            groq_res = self.intent_classifier.classify([command_text], context="command")
+            if groq_res is not None:
+                intent, _, _ = groq_res
+                if intent in ("stop", "repeat", "shutdown"):
+                    return intent
+                return None
+
+        return self.parse_local_control_command_regex(command_text)
+
+    def detect_post_tts_repeat(self, alternatives: List[str]) -> bool:
+        """
+        Verifica se o usuário pediu para repetir logo após o fim de uma leitura (sem wake-word).
+        """
+        if not alternatives:
+            return False
+
+        # Ignora frases longas que claramente são conversas paralelas
+        short_alts = [a for a in alternatives if len(normalize_intent_text(a).split()) <= 8]
+        if not short_alts:
+            return False
+
+        if self.intent_classifier.enabled:
+            groq_res = self.intent_classifier.classify(short_alts, context="post_tts_idle")
+            if groq_res is not None:
+                return groq_res[0] == "repeat"
+
+        for alt in short_alts:
+            if self.parse_local_control_command_regex(alt) == "repeat":
+                return True
+        return False
+
+    def run_barge_in_monitor(
+        self,
+        stop_event: threading.Event,
+        spoken_text: str,
+        on_action: Callable[[str, str], None],
+    ) -> None:
+        """
+        Thread paralela de escuta ativa APENAS enquanto o TTS reproduz áudio.
+        Usa um Recognizer dedicado com limiar levemente elevado anti-eco e pausas curtas.
+        """
+        barge_rec = sr.Recognizer()
+        barge_rec.dynamic_energy_threshold = False
+        barge_rec.energy_threshold = max(410.0, self.base_calibrated_threshold * 1.15)
+        barge_rec.pause_threshold = 0.55
+        barge_rec.non_speaking_duration = 0.25
+
+        try:
+            with sr.Microphone(device_index=self.mic_index) as source:
+                dbg.debug(
+                    "MIC",
+                    "[BARGE_IN] Monitor de voz durante leitura iniciado",
+                    energy_threshold=round(barge_rec.energy_threshold, 1),
+                )
+                while not stop_event.is_set():
+                    try:
+                        audio_data = barge_rec.listen(
+                            source,
+                            timeout=0.55,
+                            phrase_time_limit=2.4,
+                        )
+                    except sr.WaitTimeoutError:
+                        continue
+                    except Exception as listen_exc:
+                        if not stop_event.is_set():
+                            dbg.debug("MIC", f"[BARGE_IN] Aviso na captura durante TTS: {listen_exc}")
+                        break
+
+                    if stop_event.is_set():
+                        break
+
+                    alts = self.transcribe_audio_with_alternatives(audio_data, context_tag="BARGE_IN")
+                    if not alts or stop_event.is_set():
+                        continue
+
+                    match = self.detect_barge_in_command(alts, spoken_text=spoken_text)
+                    if match and not stop_event.is_set():
+                        action, matched_text = match
+                        dbg.info(
+                            "MIC",
+                            f"[BARGE_IN] Comando '{action.upper()}' reconhecido durante TTS!",
+                            transcript=matched_text,
+                        )
+                        try:
+                            on_action(action, matched_text)
+                        finally:
+                            stop_event.set()
+                        break
+        except Exception as exc:
+            dbg.warn("MIC", f"[BARGE_IN] Não foi possível abrir microfone paralelo durante TTS: {exc}")
+        finally:
+            dbg.debug("MIC", "[BARGE_IN] Monitor encerrado e stream liberado")

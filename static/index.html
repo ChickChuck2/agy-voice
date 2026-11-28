@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="/static/css/style.css?v=3.9">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.0">
 </head>
 <body class="mobile-tab-chat">
     <!-- Background Neural Glows -->
@@ -70,6 +70,12 @@
                 <i class="fa-solid fa-arrow-up-right-from-square"></i>
                 <span>WakeOnCasa</span>
             </a>
+
+            <!-- Cota de Tokens do Modelo Ativo (Dinâmico da IDE) -->
+            <button id="pill-model-quota" type="button" class="telemetry-pill quota-pill clickable hidden" onclick="focusModelQuotas()" title="Cota de tokens restante do modelo ativo no Antigravity IDE">
+                <i class="fa-solid fa-gauge-high"></i>
+                <span id="label-model-quota">--%</span>
+            </button>
 
             <!-- Projeto Ativo no Antigravity IDE (Clicável para abrir catálogo B:\Repos) -->
             <button id="btn-open-projects" type="button" class="telemetry-pill ide-pill clickable" title="Ver todos os projetos de B:\Repos e histórico de conversas">
@@ -159,9 +165,15 @@
                     <i class="fa-solid fa-play"></i> Iniciar AGY-Voice no PC
                 </button>
 
-                <button id="btn-card-restart-service" type="button" class="btn-secondary full-w" onclick="restartAgyVoice()" style="margin-top:8px; padding:8px 12px; font-size:0.85rem; border-radius:8px; border:1px solid rgba(255,255,255,0.12); background:rgba(255,255,255,0.06); color:var(--text-primary); cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px;">
-                    <i class="fa-solid fa-arrows-rotate"></i> Reiniciar AGY-Voice
-                </button>
+                <!-- Botões de Energia do Serviço Local (Reiniciar / Desligar) -->
+                <div class="service-power-row">
+                    <button id="btn-card-restart-service" type="button" class="btn-power-action" onclick="restartAgyVoice()">
+                        <i class="fa-solid fa-arrows-rotate"></i> Reiniciar
+                    </button>
+                    <button id="btn-card-shutdown-service" type="button" class="btn-power-action danger" onclick="shutdownAgyVoice()" title="Desligar e fechar o AGY-Voice no computador">
+                        <i class="fa-solid fa-power-off"></i> Desligar
+                    </button>
+                </div>
 
                 <!-- Alerta Interativo quando o PC pergunta "Ler resposta?" -->
                 <div id="read-confirm-banner" class="read-confirm-box hidden">
@@ -214,6 +226,22 @@
                 <button id="btn-stop-all-tts" type="button" class="btn-stop-tts" onclick="stopAllSpeech()">
                     <i class="fa-solid fa-circle-stop"></i> Parar Qualquer Leitura em Voz Alta
                 </button>
+            </section>
+
+            <!-- Card 2.5: Visualizador Dinâmico de Cotas (%) dos Modelos -->
+            <section id="model-quotas-card" class="deck-card model-quotas-card">
+                <div class="card-header">
+                    <span class="card-tag"><i class="fa-solid fa-microchip"></i> COTAS DOS MODELOS</span>
+                    <div class="quota-header-right">
+                        <span id="quota-models-count" class="mono-tag">--</span>
+                        <button type="button" class="icon-btn xs" onclick="refreshModelQuotasNow()" title="Atualizar cotas dos modelos agora">
+                            <i class="fa-solid fa-rotate"></i>
+                        </button>
+                    </div>
+                </div>
+                <div id="model-quotas-list" class="model-quotas-list">
+                    <div class="quota-empty">Aguardando leitura dinâmica da IDE...</div>
+                </div>
             </section>
 
             <!-- Card 3: Comandos Rápidos de 1 Toque -->
@@ -410,7 +438,7 @@
     <div id="toast-container" class="toast-stack"></div>
 
     <!-- Markdown Parser Local para Planos e Mensagens (.md, ####, listas, negrito, etc.) -->
-    <script src="/static/js/marked.min.js?v=3.9"></script>
-    <script src="/static/js/app.js?v=3.9"></script>
+    <script src="/static/js/marked.min.js?v=4.0"></script>
+    <script src="/static/js/app.js?v=4.0"></script>
 </body>
 </html>

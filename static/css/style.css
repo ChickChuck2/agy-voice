@@ -255,6 +255,30 @@ html, body {
     transform: translateY(-1px);
 }
 
+.telemetry-pill.quota-pill {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.telemetry-pill.quota-pill.quota-high {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.38);
+    color: #34d399;
+}
+
+.telemetry-pill.quota-pill.quota-mid {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+}
+
+.telemetry-pill.quota-pill.quota-low {
+    background: rgba(244, 63, 94, 0.14);
+    border-color: rgba(244, 63, 94, 0.42);
+    color: #fb7185;
+}
+
 .btn-catalog-shortcut {
     display: inline-flex;
     align-items: center;
@@ -1872,6 +1896,18 @@ html, body {
         display: none !important;
     }
 
+    #pill-model-quota {
+        padding: 4px 7px;
+        font-size: 0.66rem;
+        max-width: 112px;
+        overflow: hidden;
+    }
+    #pill-model-quota span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     /* Barra de Navegação Segmentada (Chat vs Controles/Voz) */
     .mobile-nav-bar {
         display: flex;
@@ -2186,4 +2222,195 @@ html, body {
         padding: 14px;
         border-radius: var(--radius-md);
     }
+}
+
+/* ==========================================================================
+   Botões Energia (Reiniciar / Desligar) e Visualizador Dinâmico de Cotas
+   ========================================================================== */
+
+.service-power-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-top: 8px;
+    margin-bottom: 8px;
+}
+
+.btn-power-action {
+    padding: 7px 10px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-primary);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.18s ease;
+}
+
+.btn-power-action:hover {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #38bdf8;
+}
+
+.btn-power-action.danger:hover {
+    background: rgba(244, 63, 94, 0.18);
+    border-color: rgba(244, 63, 94, 0.5);
+    color: #fb7185;
+}
+
+.quota-header-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.icon-btn.xs {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 0.7rem;
+}
+
+.model-quotas-card.highlight-flash {
+    border-color: rgba(0, 240, 255, 0.75);
+    box-shadow: 0 0 22px rgba(0, 240, 255, 0.25);
+    transition: all 0.25s ease;
+}
+
+.model-quotas-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 230px;
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+}
+
+.quota-empty {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    text-align: center;
+    padding: 10px 4px;
+}
+
+.quota-item {
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.quota-item.is-selected {
+    background: rgba(0, 240, 255, 0.07);
+    border-color: rgba(0, 240, 255, 0.35);
+}
+
+.quota-item.is-disabled {
+    opacity: 0.55;
+}
+
+.quota-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.quota-name-group {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+}
+
+.quota-name {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.quota-active-badge {
+    font-family: var(--font-mono);
+    font-size: 0.56rem;
+    font-weight: 800;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 240, 255, 0.18);
+    color: var(--cyan-primary);
+    border: 1px solid rgba(0, 240, 255, 0.4);
+    flex-shrink: 0;
+}
+
+.quota-tag {
+    font-size: 0.58rem;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(139, 92, 246, 0.18);
+    color: #c4b5fd;
+    flex-shrink: 0;
+}
+
+.quota-tag.warn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+}
+
+.quota-pct {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.quota-pct.quota-high { color: #34d399; }
+.quota-pct.quota-mid { color: #fbbf24; }
+.quota-pct.quota-low { color: #fb7185; }
+
+.quota-bar-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+
+.quota-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+}
+
+.quota-bar-fill.quota-high {
+    background: linear-gradient(90deg, #059669, #34d399);
+}
+
+.quota-bar-fill.quota-mid {
+    background: linear-gradient(90deg, #d97706, #fbbf24);
+}
+
+.quota-bar-fill.quota-low {
+    background: linear-gradient(90deg, #e11d48, #fb7185);
+}
+
+.quota-item-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.65rem;
+    color: var(--text-muted);
 }

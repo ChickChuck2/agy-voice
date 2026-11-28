@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 # Garante que tanto `service/` quanto a raiz do repositório estejam no sys.path
 SERVICE_DIR = Path(__file__).resolve().parent
@@ -78,9 +78,14 @@ class AntigravityVoiceOrchestrator:
         self._pending_prompts: List[Dict[str, Any]] = []
         self._ptt_triggered = threading.Event()
         self._running = threading.Event()
+        self._shutdown_requested = threading.Event()
+        self._remote_read_latest_requested = threading.Event()
         self._last_sent_command_at = 0.0
         self._last_active_project = ""
         self._last_conv_id = ""
+        self._last_spoken_text = ""
+        self._last_spoken_clean_markdown = True
+        self._last_tts_finished_at = 0.0
 
         self.watcher = AntigravityChatWatcher(
             cdp_bridge=self.cdp,
@@ -143,6 +148,11 @@ class AntigravityVoiceOrchestrator:
         recent_msgs = self.watcher.get_recent_conversation_messages(limit=16)
         agent_busy = self.cdp.is_agent_busy() or (self.state == "WAITING_AGENT_RESPONSE")
         active_plan = self.workspace_mgr.get_active_plan_artifact(self._last_conv_id)
+        quotas_info = (
+            self.cdp.get_model_quotas()
+            if ide_connected
+            else {"selected_model": "", "models": []}
+        )
         with self._pending_prompts_lock:
             pending_prompts_copy = [dict(p) for p in self._pending_prompts]
 
@@ -160,6 +170,9 @@ class AntigravityVoiceOrchestrator:
             "is_speaking_pc": self.audio.is_speaking,
             "mic_muted": self.mic_muted,
             "auto_read_pc": self.auto_read_pc,
+            "groq_enabled": self.listener.intent_classifier.enabled,
+            "selected_model": quotas_info.get("selected_model", ""),
+            "model_quotas": quotas_info.get("models", []),
             "recent_messages": recent_msgs,
             "active_plan": active_plan,
             "pending_prompts": pending_prompts_copy,
@@ -217,14 +230,9 @@ class AntigravityVoiceOrchestrator:
             return {"executed": True, "action": action}
 
         if action == "read_latest_pc":
-            def _read_bg() -> None:
-                latest = self.watcher.get_latest_message_for_active_chat()
-                if latest:
-                    self._set_state("READING_TTS", "Lendo última resposta no PC (acionado via Web)")
-                    self.audio.play_sfx("command_accepted", blocking=True)
-                    self.audio.speak(latest.text, clean_markdown=True)
-                    self._set_state("IDLE_LISTENING", "Leitura remota concluída")
-            threading.Thread(target=_read_bg, daemon=True).start()
+            if self.audio.is_speaking:
+                self.audio.stop_speaking(reason="remote_read_latest")
+            self._remote_read_latest_requested.set()
             return {"executed": True, "action": action}
 
         if action == "confirm_read_yes":
@@ -298,6 +306,23 @@ class AntigravityVoiceOrchestrator:
                 os._exit(0)
             threading.Thread(target=_do_restart, daemon=True).start()
             return {"executed": True, "action": action}
+
+        if action in ("shutdown_service", "stop_service", "shutdown_agyvoice"):
+            dbg.info("CLOUD", "Comando recebido: DESLIGAR SERVIÇO AGY-VOICE")
+            def _do_shutdown() -> None:
+                time.sleep(0.3)
+                self._initiate_shutdown(reason=f"remote_{action}", speak_farewell=True)
+            threading.Thread(target=_do_shutdown, daemon=True).start()
+            return {"executed": True, "action": action}
+
+        if action == "refresh_quotas":
+            quotas_info = self.cdp.get_model_quotas(force_refresh=True)
+            self.remote_sync.trigger_immediate_push()
+            return {
+                "executed": True,
+                "action": action,
+                "count": len(quotas_info.get("models") or []),
+            }
 
         return {"executed": False, "reason": f"unknown_action:{action}"}
 
@@ -379,6 +404,149 @@ class AntigravityVoiceOrchestrator:
 
         return active_chat is not None
 
+    def _speak_with_barge_in(
+        self,
+        text: str,
+        clean_markdown: bool = True,
+        remember_for_repeat: bool = True,
+        allow_barge_in: bool = True,
+    ) -> str:
+        """
+        Reproduz TTS com escuta paralela de barge-in ('cala a boca', 'repete', 'desliga').
+        Retorna: 'completed' | 'stopped' | 'shutdown' | 'interrupted'.
+        """
+        clean_input = (text or "").strip()
+        if not clean_input:
+            return "interrupted"
+
+        if remember_for_repeat:
+            self._last_spoken_text = clean_input
+            self._last_spoken_clean_markdown = clean_markdown
+
+        repeat_count = 0
+        while not self._shutdown_requested.is_set():
+            barge_state: Dict[str, Optional[str]] = {"action": None, "transcript": None}
+            stop_barge = threading.Event()
+            barge_holder: Dict[str, Optional[threading.Thread]] = {"thread": None}
+
+            use_barge = allow_barge_in and (not self.mic_muted) and len(clean_input) > 25
+
+            def _on_barge_action(act: str, transcript: str) -> None:
+                barge_state["action"] = act
+                barge_state["transcript"] = transcript
+                self.audio.stop_speaking(reason=f"barge_in_{act}")
+
+            def _on_playback_start(spoken: str) -> None:
+                if not use_barge:
+                    return
+                t = threading.Thread(
+                    target=self.listener.run_barge_in_monitor,
+                    args=(stop_barge, spoken, _on_barge_action),
+                    name="BargeInMonitor",
+                    daemon=True,
+                )
+                barge_holder["thread"] = t
+                t.start()
+
+            def _on_playback_end() -> None:
+                stop_barge.set()
+
+            completed = self.audio.speak(
+                clean_input,
+                clean_markdown=clean_markdown,
+                on_playback_start=_on_playback_start if use_barge else None,
+                on_playback_end=_on_playback_end if use_barge else None,
+            )
+
+            # Garante encerramento determinístico da thread de barge-in para liberar o microfone
+            stop_barge.set()
+            b_thread = barge_holder.get("thread")
+            if b_thread is not None and b_thread.is_alive():
+                b_thread.join(timeout=3.0)
+
+            self._last_tts_finished_at = time.perf_counter()
+            act = barge_state["action"]
+
+            if act == "stop":
+                dbg.info("TTS", "Leitura cancelada pelo usuário via voz (barge-in STOP)", transcript=barge_state["transcript"])
+                self.audio.play_sfx("skip", blocking=True)
+                return "stopped"
+
+            if act == "repeat":
+                repeat_count += 1
+                dbg.info("TTS", f"Repetindo leitura do início a pedido do usuário (#{repeat_count})", transcript=barge_state["transcript"])
+                self.audio.play_sfx("command_accepted", blocking=True)
+                if repeat_count >= 5:
+                    return "stopped"
+                continue
+
+            if act == "shutdown":
+                dbg.info("TTS", "Desligamento solicitado pelo usuário durante TTS (barge-in SHUTDOWN)", transcript=barge_state["transcript"])
+                self._initiate_shutdown(reason="voice_barge_in", speak_farewell=True)
+                return "shutdown"
+
+            return "completed" if completed else "interrupted"
+
+        return "shutdown"
+
+    def _repeat_last_spoken(self, prefer_latest: bool = False) -> bool:
+        """Relê em voz alta a última fala/resposta com suporte completo a barge-in."""
+        text_to_read = ""
+        use_clean_md = True
+
+        if prefer_latest:
+            latest = self.watcher.get_latest_message_for_active_chat()
+            if latest and latest.text:
+                text_to_read = latest.text
+                use_clean_md = True
+
+        if not text_to_read and self._last_spoken_text:
+            text_to_read = self._last_spoken_text
+            use_clean_md = self._last_spoken_clean_markdown
+
+        if not text_to_read:
+            latest = self.watcher.get_latest_message_for_active_chat()
+            if latest and latest.text:
+                text_to_read = latest.text
+                use_clean_md = True
+
+        if not text_to_read:
+            self.audio.speak("Ainda não há nenhuma resposta para repetir.", clean_markdown=False)
+            return False
+
+        self._set_state("READING_TTS", "Repetindo última resposta em voz alta")
+        self.audio.play_sfx("command_accepted", blocking=True)
+        self._speak_with_barge_in(
+            text_to_read,
+            clean_markdown=use_clean_md,
+            remember_for_repeat=True,
+            allow_barge_in=True,
+        )
+        return True
+
+    def _initiate_shutdown(self, reason: str = "voice_command", speak_farewell: bool = True) -> None:
+        """Encerra o programa AGY-Voice de forma limpa e segura (libera porta 48092 e marca OFFLINE)."""
+        if self._shutdown_requested.is_set():
+            return
+        self._shutdown_requested.set()
+        dbg.info("INIT", f"Iniciando encerramento limpo do AGY-Voice ({reason})...")
+        try:
+            self.audio.stop_speaking(reason=reason)
+        except Exception:
+            pass
+
+        self._set_state("SHUTTING_DOWN", f"Encerrando AGY-Voice ({reason})")
+        if speak_farewell:
+            try:
+                self.audio.speak("Desligando o Antigravity Voice.", clean_markdown=False)
+            except Exception:
+                pass
+        try:
+            self.audio.play_sfx("shutdown", blocking=True)
+        except Exception:
+            pass
+        self._running.clear()
+
     def _handle_incoming_agent_message(self, msg: AgentChatMessage) -> None:
         """
         Trata a chegada de uma nova resposta do Antigravity IDE:
@@ -390,7 +558,7 @@ class AntigravityVoiceOrchestrator:
 
         if self.auto_read_pc:
             self._set_state("READING_TTS", "Auto-leitura ativada; lendo resposta em voz alta", step_index=msg.step_index)
-            self.audio.speak(msg.text, clean_markdown=True)
+            self._speak_with_barge_in(msg.text, clean_markdown=True, remember_for_repeat=True, allow_barge_in=True)
             return
 
         if self.mic_muted:
@@ -427,11 +595,22 @@ class AntigravityVoiceOrchestrator:
                         dbg.info("CHAT", "Nenhuma fala detectada nos 3.2s após o bip; pulando leitura automática")
                         decision = False
                     else:
-                        for alt in alts:
-                            d = self.listener.parse_yes_no_read_choice(alt)
-                            if d is not None:
-                                decision = d
-                                break
+                        # Verifica primeiro se o usuário deu um comando de controle (ex: "desliga", "cala a boca", "repete")
+                        ctrl_intent = self.listener.detect_local_control_command(alts[0])
+                        if ctrl_intent == "shutdown":
+                            self._initiate_shutdown(reason="voice_read_choice")
+                            return
+                        if ctrl_intent == "stop":
+                            decision = False
+                        elif ctrl_intent == "repeat":
+                            decision = True
+
+                        if decision is None:
+                            for alt in alts:
+                                d = self.listener.parse_yes_no_read_choice(alt)
+                                if d is not None:
+                                    decision = d
+                                    break
 
                         if decision is None:
                             is_wake, cmd, _ = self.listener.match_wake_word_across_alternatives(alts)
@@ -448,7 +627,7 @@ class AntigravityVoiceOrchestrator:
         if decision is True:
             self._set_state("READING_TTS", "Lendo resposta do agente em voz alta", step_index=msg.step_index)
             self.audio.play_sfx("command_accepted", blocking=True)
-            self.audio.speak(msg.text, clean_markdown=True)
+            self._speak_with_barge_in(msg.text, clean_markdown=True, remember_for_repeat=True, allow_barge_in=True)
         else:
             self.audio.play_sfx("skip", blocking=True)
             dbg.info("CHAT", f"Leitura da resposta (step #{msg.step_index}) ignorada a pedido do usuário")
@@ -468,16 +647,18 @@ class AntigravityVoiceOrchestrator:
                 self.audio.play_sfx("skip", blocking=True)
             return False
 
-        if re.search(r"\b(ler|leia)\s+(a\s+)?([uú]ltima\s+)?(mensagem|resposta)\b", clean_cmd, re.IGNORECASE):
-            dbg.info("CHAT", "Comando de voz: Ler última mensagem do chat ativo")
-            self.audio.play_sfx("command_accepted", blocking=True)
-            latest = self.watcher.get_latest_message_for_active_chat()
-            if latest:
-                self._set_state("READING_TTS", "Lendo última resposta solicitada")
-                self.audio.speak(latest.text, clean_markdown=True)
-            else:
-                self.audio.speak("Não encontrei nenhuma resposta anterior nesta conversa.", clean_markdown=False)
-            return True
+        if not from_remote:
+            ctrl_intent = self.listener.detect_local_control_command(clean_cmd)
+            if ctrl_intent == "shutdown":
+                self._initiate_shutdown(reason="voice_command")
+                return True
+            if ctrl_intent == "stop":
+                self.audio.stop_speaking(reason="voice_command")
+                self.audio.play_sfx("skip", blocking=True)
+                return True
+            if ctrl_intent == "repeat":
+                prefer_latest = bool(re.search(r"\b(ultima|mensagem|resposta)\b", clean_cmd.lower()))
+                return self._repeat_last_spoken(prefer_latest=prefer_latest)
 
         origin_label = "FORÇADO" if force else ("REMOTO (Web/Vercel)" if from_remote else "VOZ LOCAL")
         self._set_state("INJECTING_CDP", f"Enviando comando [{origin_label}] para o chat da IDE", command=clean_cmd)
@@ -587,10 +768,19 @@ class AntigravityVoiceOrchestrator:
                 try:
                     msg = self._incoming_messages.get_nowait()
                     self._handle_incoming_agent_message(msg)
-                    self._set_state("IDLE_LISTENING", "Retornando à escuta após tratar resposta do agente")
+                    if self._running.is_set() and not self._shutdown_requested.is_set():
+                        self._set_state("IDLE_LISTENING", "Retornando à escuta após tratar resposta do agente")
                     continue
                 except queue.Empty:
                     pass
+
+                # 2.5 Verifica pedido remoto "Ler Última (PC)" para executar na MainThread com barge-in
+                if self._remote_read_latest_requested.is_set():
+                    self._remote_read_latest_requested.clear()
+                    self._repeat_last_spoken(prefer_latest=True)
+                    if self._running.is_set() and not self._shutdown_requested.is_set():
+                        self._set_state("IDLE_LISTENING", "Leitura remota concluída")
+                    continue
 
                 # 3. Se o microfone físico do PC estiver mutado remotamente, aguarda sem abrir o PyAudio
                 if self.mic_muted:
@@ -607,6 +797,8 @@ class AntigravityVoiceOrchestrator:
                         )
                         while (
                             self._running.is_set()
+                            and not self._shutdown_requested.is_set()
+                            and not self._remote_read_latest_requested.is_set()
                             and self._incoming_messages.empty()
                             and not bool(self._pending_prompts)
                             and not self.mic_muted
@@ -641,6 +833,17 @@ class AntigravityVoiceOrchestrator:
 
                             is_wake, cmd_text, matched_alt = self.listener.match_wake_word_across_alternatives(alternatives)
                             if not is_wake:
+                                # Janela de 15s após o fim da leitura: aceita "repete / fala de novo" sem precisar dizer "Antigravity"
+                                if (
+                                    self._last_tts_finished_at > 0
+                                    and (time.perf_counter() - self._last_tts_finished_at) <= 15.0
+                                    and self.listener.detect_post_tts_repeat(alternatives)
+                                ):
+                                    dbg.info("CHAT", "Pedido de repetição reconhecido na janela pós-TTS!")
+                                    self._repeat_last_spoken()
+                                    if self._running.is_set() and not self._shutdown_requested.is_set():
+                                        self._set_state("IDLE_LISTENING", "Repetição concluída")
+                                    break
                                 continue
 
                             INCOMPLETE_SINGLE_WORDS = {
@@ -703,8 +906,31 @@ class AntigravityVoiceOrchestrator:
             self._running.clear()
             self.watcher.stop()
             self.remote_sync.stop()
-            self.audio.play_sfx("skip", blocking=True)
+            if HAS_KEYBOARD:
+                try:
+                    keyboard.unhook_all_hotkeys()
+                except Exception:
+                    pass
+            if not self._shutdown_requested.is_set():
+                self.audio.play_sfx("skip", blocking=True)
+            global SINGLE_INSTANCE_SOCKET
+            if SINGLE_INSTANCE_SOCKET is not None:
+                try:
+                    SINGLE_INSTANCE_SOCKET.close()
+                except Exception:
+                    pass
+                SINGLE_INSTANCE_SOCKET = None
+            try:
+                pid_file = ROOT_DIR / "logs" / "agy_voice.pid"
+                if pid_file.exists():
+                    pid_file.unlink()
+            except Exception:
+                pass
             dbg.info("INIT", "AGY-Voice finalizado com segurança.")
+            if self._shutdown_requested.is_set():
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(0)
 
 
 SINGLE_INSTANCE_SOCKET: Optional[socket.socket] = None
