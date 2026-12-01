@@ -36,4 +36,7 @@ dist/
 build/
 .vercel/
 
+# Ferramentas locais baixadas (Sysinternals Autologon)
+tools/
+
 .vercel

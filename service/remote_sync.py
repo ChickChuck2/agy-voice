@@ -185,6 +185,8 @@ class RemoteSyncBridge:
             "speaking": st.get("is_speaking_pc"),
             "mic_muted": st.get("mic_muted"),
             "auto_read": st.get("auto_read_pc"),
+            "autologin_enabled": st.get("autologin_enabled"),
+            "autolock_mode": st.get("autolock_mode"),
             "project": st.get("active_project"),
             "conv_id": st.get("conversation_id"),
             "selected_model": st.get("selected_model"),

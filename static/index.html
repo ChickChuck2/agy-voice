@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="/static/css/style.css?v=4.0">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.1">
 </head>
 <body class="mobile-tab-chat">
     <!-- Background Neural Glows -->
@@ -165,13 +165,28 @@
                     <i class="fa-solid fa-play"></i> Iniciar AGY-Voice no PC
                 </button>
 
-                <!-- Botões de Energia do Serviço Local (Reiniciar / Desligar) -->
-                <div class="service-power-row">
-                    <button id="btn-card-restart-service" type="button" class="btn-power-action" onclick="restartAgyVoice()">
+                <!-- Botões de Energia e Segurança do Serviço Local (Reiniciar / Travar / Desligar) -->
+                <div class="service-power-row cols-3">
+                    <button id="btn-card-restart-service" type="button" class="btn-power-action" onclick="restartAgyVoice()" title="Reiniciar o serviço AGY-Voice no PC">
                         <i class="fa-solid fa-arrows-rotate"></i> Reiniciar
+                    </button>
+                    <button id="btn-card-lock-pc" type="button" class="btn-power-action warn" onclick="lockPCNow()" title="Bloquear a tela do Windows (Win+L) mantendo o AGY-Voice ativo">
+                        <i class="fa-solid fa-lock"></i> Travar
                     </button>
                     <button id="btn-card-shutdown-service" type="button" class="btn-power-action danger" onclick="shutdownAgyVoice()" title="Desligar e fechar o AGY-Voice no computador">
                         <i class="fa-solid fa-power-off"></i> Desligar
+                    </button>
+                </div>
+
+                <!-- Status do Auto-Login Windows & Controle de Auto-Lock Pós-Boot -->
+                <div class="boot-security-strip">
+                    <div id="badge-autologin-status" class="boot-chip off" title="Execute setup_autologin.bat no PC para ativar o Auto-Login oficial da Microsoft">
+                        <i class="fa-solid fa-key"></i>
+                        <span id="lbl-autologin-status">Auto-Login: OFF</span>
+                    </div>
+                    <button id="btn-cycle-autolock" type="button" class="boot-chip clickable" onclick="cycleAutoLockMode()" title="Clique para alternar o bloqueio automático de tela ao ligar o PC (Inteligente / Sempre / Desligado)">
+                        <i class="fa-solid fa-shield-halved"></i>
+                        <span id="lbl-autolock-mode">Auto-Lock: Inteligente</span>
                     </button>
                 </div>
 
@@ -438,7 +453,7 @@
     <div id="toast-container" class="toast-stack"></div>
 
     <!-- Markdown Parser Local para Planos e Mensagens (.md, ####, listas, negrito, etc.) -->
-    <script src="/static/js/marked.min.js?v=4.0"></script>
-    <script src="/static/js/app.js?v=4.0"></script>
+    <script src="/static/js/marked.min.js?v=4.1"></script>
+    <script src="/static/js/app.js?v=4.1"></script>
 </body>
 </html>

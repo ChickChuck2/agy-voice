@@ -41,6 +41,10 @@ from chat_watcher import AgentChatMessage, AntigravityChatWatcher
 from logger import CDP_TRACE_FILE, DEBUG_LOG_FILE, dbg
 from remote_sync import RemoteSyncBridge, get_local_lan_ip
 from voice_listener import VoiceCommandListener
+try:
+    from service import windows_session
+except ImportError:
+    import windows_session
 from workspace_manager import AntigravityWorkspaceManager
 
 
@@ -153,6 +157,8 @@ class AntigravityVoiceOrchestrator:
             if ide_connected
             else {"selected_model": "", "models": []}
         )
+        al_status = windows_session.get_autologin_status()
+        alock_cfg = windows_session.get_auto_lock_config()
         with self._pending_prompts_lock:
             pending_prompts_copy = [dict(p) for p in self._pending_prompts]
 
@@ -171,6 +177,8 @@ class AntigravityVoiceOrchestrator:
             "mic_muted": self.mic_muted,
             "auto_read_pc": self.auto_read_pc,
             "groq_enabled": self.listener.intent_classifier.enabled,
+            "autologin_enabled": bool(al_status.get("enabled")),
+            "autolock_mode": str(alock_cfg.get("mode", "smart")),
             "selected_model": quotas_info.get("selected_model", ""),
             "model_quotas": quotas_info.get("models", []),
             "recent_messages": recent_msgs,
@@ -323,6 +331,20 @@ class AntigravityVoiceOrchestrator:
                 "action": action,
                 "count": len(quotas_info.get("models") or []),
             }
+
+        if action == "lock_pc":
+            ok = windows_session.lock_workstation()
+            dbg.info("CLOUD", "Tela do PC bloqueada remotamente (LockWorkStation)", ok=ok)
+            return {"executed": ok, "action": action}
+
+        if action == "set_autolock_mode":
+            mode = str(cmd.get("mode") or text or "smart").strip().lower()
+            try:
+                updated = windows_session.set_auto_lock_mode(mode)
+                self.remote_sync.trigger_immediate_push()
+                return {"executed": True, "action": action, "autolock_mode": updated["mode"]}
+            except ValueError as err:
+                return {"executed": False, "action": action, "reason": str(err)}
 
         return {"executed": False, "reason": f"unknown_action:{action}"}
 
@@ -739,6 +761,12 @@ class AntigravityVoiceOrchestrator:
         self._register_hotkeys()
         self.watcher.start()
         self.remote_sync.start()
+
+        threading.Thread(
+            target=windows_session.run_boot_auto_lock_if_needed,
+            name="BootAutoLock",
+            daemon=True,
+        ).start()
 
         self._running.set()
         self.audio.play_sfx("ready", blocking=True)

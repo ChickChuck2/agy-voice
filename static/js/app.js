@@ -530,6 +530,34 @@ async function shutdownAgyVoice() {
     }
 }
 
+async function lockPCNow() {
+    if (!confirm("Bloquear a tela do PC Windows agora? (O AGY-Voice continuará ativo em segundo plano)")) {
+        return;
+    }
+    showToast("Bloqueando tela do PC Windows...", "fa-lock");
+    try {
+        await triggerRemoteAction("lock_pc");
+        showToast("Tela do Windows bloqueada com segurança!", "fa-shield-halved");
+    } catch (err) {
+        showToast("Erro ao bloquear tela: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
+async function cycleAutoLockMode() {
+    const order = ["smart", "always", "off"];
+    const current = (currentState && currentState.autolock_mode) ? String(currentState.autolock_mode).toLowerCase() : "smart";
+    const nextIdx = (order.indexOf(current) + 1) % order.length;
+    const nextMode = order[nextIdx];
+    const labels = { smart: "Inteligente (trava só se ocioso)", always: "Sempre travar no boot", off: "Desligado" };
+    showToast(`Auto-Lock pós-boot: ${labels[nextMode]}`, "fa-shield-halved");
+    try {
+        await triggerRemoteAction("set_autolock_mode", nextMode, { mode: nextMode });
+        setTimeout(refreshStatusNow, 400);
+    } catch (err) {
+        showToast("Erro ao alterar Auto-Lock: " + err.message, "fa-triangle-exclamation");
+    }
+}
+
 async function refreshModelQuotasNow() {
     showToast("Atualizando cotas dos modelos da IDE...", "fa-microchip");
     try {
@@ -735,6 +763,27 @@ function updateUIWithState(state, settings = null) {
     }
 
     updateBrowserTTSButton();
+
+    // 8.2 Status Auto-Login do Windows & Modo Auto-Lock Pós-Boot
+    const badgeAl = document.getElementById("badge-autologin-status");
+    const lblAl = document.getElementById("lbl-autologin-status");
+    if (badgeAl && lblAl) {
+        if (currentState.autologin_enabled) {
+            badgeAl.className = "boot-chip on";
+            lblAl.textContent = "Auto-Login: ON";
+        } else {
+            badgeAl.className = "boot-chip off";
+            lblAl.textContent = "Auto-Login: OFF";
+        }
+    }
+    const btnAlock = document.getElementById("btn-cycle-autolock");
+    const lblAlock = document.getElementById("lbl-autolock-mode");
+    if (btnAlock && lblAlock) {
+        const mode = (currentState.autolock_mode || "smart").toLowerCase();
+        const map = { smart: "Inteligente", always: "Sempre", off: "OFF" };
+        lblAlock.textContent = `Auto-Lock: ${map[mode] || "Inteligente"}`;
+        btnAlock.className = `boot-chip clickable ${mode === "off" ? "off" : "on"}`;
+    }
 
     // 8.5 Cotas dinâmicas de modelos (tokens restantes)
     renderModelQuotas(currentState.model_quotas || [], currentState.selected_model || "");
